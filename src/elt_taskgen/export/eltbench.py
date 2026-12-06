@@ -1369,6 +1369,13 @@ def _dump_yaml(data: Any, *, sort_keys: bool = True) -> str:
     )
 
 
+def write_airbyte_task_entrypoints(public_dir: Path) -> None:
+    (public_dir / "check_job_status.py").write_text(_CHECK_JOB_STATUS, encoding="utf-8")
+    elt_dir = public_dir / "elt"
+    elt_dir.mkdir()
+    (elt_dir / "main.tf").write_text(_TERRAFORM_MAIN, encoding="utf-8")
+
+
 def _write_runtime_scaffold(
     public_dir: Path,
     task: TaskIR,
@@ -1386,9 +1393,7 @@ def _write_runtime_scaffold(
         if name == "README.md":
             content = content.rstrip() + "\n\n" + public_documentation(task)
         (documentation / name).write_text(content, encoding="utf-8")
-    (public_dir / "check_job_status.py").write_text(
-        _CHECK_JOB_STATUS, encoding="utf-8"
-    )
+    write_airbyte_task_entrypoints(public_dir)
     (public_dir / contract.credential_filename).write_text(
         json.dumps(
             _DESTINATION_CREDENTIAL_TEMPLATES[selected], indent=2, sort_keys=True
@@ -1396,9 +1401,6 @@ def _write_runtime_scaffold(
         + "\n",
         encoding="utf-8",
     )
-    elt_dir = public_dir / "elt"
-    elt_dir.mkdir()
-    (elt_dir / "main.tf").write_text(_TERRAFORM_MAIN, encoding="utf-8")
 
 
 def _install_tree(stage_dir: Path, final_dir: Path) -> None:

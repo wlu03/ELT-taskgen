@@ -1,12 +1,73 @@
 """Run ELT-Bench SWE-agent with scoped development inputs and Claude Opus 4.7."""
 import base64
+from contextlib import contextmanager, suppress
 import importlib.util
+from ipaddress import IPv4Address
 import json
 import os
 from pathlib import Path
+from secrets import token_urlsafe
+import subprocess
 import sys
+import time
+from urllib.request import ProxyHandler, Request, build_opener
 
 import yaml
+
+
+def swe_docker_args(network, workspace):
+    uid, gid = os.getuid(), os.getgid()
+    if not uid:
+        raise ValueError("Run the SWE worker as an unprivileged host user")
+    return [
+        "--network", network, "--user", f"{uid}:{gid}",
+        "--cap-drop=ALL", "--security-opt=no-new-privileges", "--pids-limit=256",
+        "--memory", "4g", "--cpus", "2", "--read-only",
+        "--tmpfs", "/tmp:rw,nosuid,size=512m", "--env", "HOME=/tmp",
+        "--env", "HTTPS_PROXY=http://elt-egress:3128",
+        "--mount", f"type=bind,src={workspace},dst=/workspace",
+    ]
+
+
+@contextmanager
+def private_swe_runtime(spec, workspace):
+    """Control SWE-ReX over its private container address from the Linux host."""
+    container = spec["container"]
+    network = spec["network"]
+    token = token_urlsafe(32)
+    try:
+        try:
+            subprocess.run([
+                "docker", "run", "--rm", "--detach", "--pull=never", "--name", container,
+                *swe_docker_args(network, workspace), "--tmpfs",
+                f"/root:rw,exec,nosuid,size=64m,mode=0700,uid={os.getuid()},gid={os.getgid()}",
+                "--entrypoint", "swerex-remote",
+                spec["agent_image"], "--auth-token", token,
+            ], check=True, capture_output=True, timeout=45)
+        except (OSError, subprocess.SubprocessError):
+            raise RuntimeError("Docker could not start the private SWE-ReX container") from None
+        networks = subprocess.check_output([
+            "docker", "inspect", "--format", "{{json .NetworkSettings.Networks}}", container,
+        ], text=True, timeout=20)
+        address = IPv4Address(json.loads(networks)[network]["IPAddress"])
+        if not address.is_private or address.is_loopback or address.is_link_local:
+            raise RuntimeError("SWE-ReX did not receive a private network address")
+        url = "http://127.0.0.1" if spec.get("control_port") else f"http://{address}"
+        port = int(spec.get("control_port", 8000))
+        opener = build_opener(ProxyHandler({}))
+        until = time.monotonic() + 45
+        while True:
+            try:
+                with opener.open(Request(f"{url}:{port}/is_alive", headers={"X-API-Key": token}), timeout=2) as reply:
+                    if reply.status == 200:
+                        break
+            except OSError:
+                if time.monotonic() >= until:
+                    raise RuntimeError("The Linux host could not reach the private SWE-ReX control endpoint") from None
+                time.sleep(0.5)
+        yield {"type": "remote", "host": url, "port": port, "auth_token": token, "timeout": 30}
+    finally:
+        subprocess.run(["docker", "rm", "-f", container], capture_output=True, timeout=30)
 
 
 def load_runner(path):
@@ -16,13 +77,13 @@ def load_runner(path):
     return module
 
 
-def make_redactor(inputs):
+def make_redactor(inputs, *extra):
     cfg = yaml.safe_load((inputs / "config.yaml").read_text())["Airbyte"]["config"]
     pair = f"{cfg['username']}:{cfg['password']}"
     pem_lines = (inputs / "snowflake_key.p8").read_text().splitlines()[1:-1]
     sensitive = [
         cfg["password"], base64.b64encode(pair.encode()).decode(),
-        *pem_lines,
+        *pem_lines, *extra,
     ]
 
     def sanitize(value):
@@ -61,6 +122,9 @@ def run(spec):
     config_file = attempt / "swe.yaml"
     upstream.write_destination_config("snowflake", config_file)
     config = yaml.safe_load(config_file.read_text())
+    guidance = spec["airbyte_provider_guidance"]
+    templates = config["agent"]["templates"]
+    templates["instance_template"] += "\n\n" + guidance
     smoke = spec.get("smoke", False)
     model = "instant_empty_submit" if smoke else "claude-opus-4-7"
     config["agent"]["model"] = {
@@ -68,10 +132,6 @@ def run(spec):
     }
     config["env"] = {
         "repo": {"type": "preexisting", "repo_name": "workspace"},
-        "deployment": {
-            "type": "docker", "image": "elt-swe:latest",
-            "docker_args": ["--network", spec["network"], "-v", f"{work}:/workspace"],
-        },
     }
     config["problem_statement"] = {"type": "empty", "id": spec["task_id"]}
     config["output_dir"] = str(attempt / "swe-trajectory")
@@ -79,8 +139,21 @@ def run(spec):
     empty_env.touch()
     config["env_var_path"] = str(empty_env)
 
-    sanitize = make_redactor(inputs)
     status = Path(spec["status"])
+    write_status(status, "starting_environment")
+    with private_swe_runtime(spec, work) as deployment:
+        config["env"]["deployment"] = deployment
+        try:
+            run_agent(spec, config, inputs, status, RunSingle, RunSingleConfig, litellm)
+        except Exception as error:
+            scrub = make_redactor(inputs, deployment["auth_token"])
+            raise RuntimeError(scrub(str(error))) from None
+
+
+def run_agent(spec, config, inputs, status, RunSingle, RunSingleConfig, litellm):
+    from swerex.exceptions import DeploymentNotStartedError
+
+    sanitize = make_redactor(inputs, config["env"]["deployment"]["auth_token"])
     real_completion = litellm.completion
     litellm.drop_params = True
     successful_calls = 0
@@ -95,11 +168,9 @@ def run(spec):
         return result
 
     litellm.completion = completion
-    os.chdir(upstream_root)
+    os.chdir(spec["upstream"])
     runner = RunSingle.from_config(RunSingleConfig.model_validate(config))
-    runner.env.deployment._get_container_name = lambda: spec["container"]
     try:
-        write_status(status, "starting_environment")
         runner.run()
         file = Path(config["output_dir"]) / spec["task_id"] / (spec["task_id"] + ".traj")
         trajectory = json.loads(file.read_text())
@@ -108,6 +179,7 @@ def run(spec):
         calls = stats.get("api_calls", 0)
         cost = round(stats.get("instance_cost", 0.0), 6)
         exit_status = str(info.get("exit_status", ""))
+        smoke = spec.get("smoke", False)
         if not exit_status or "exit_error" in exit_status or (not smoke and not calls):
             raise RuntimeError(f"SWE-agent finished with {exit_status or 'no status'} and {calls} model calls")
         result = Path(spec["result"])
@@ -115,7 +187,8 @@ def run(spec):
         result.chmod(0o600)
         write_status(status, exit_status, calls if not smoke else 0, cost)
     finally:
-        runner.env.close()
+        with suppress(DeploymentNotStartedError):
+            runner.env.close()
 
 
 if __name__ == "__main__":

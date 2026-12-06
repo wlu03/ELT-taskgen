@@ -749,3 +749,19 @@ def _with_execution_effect_filter(inner):
         return blocked if blocked is not None else outcome
 
     return wrapped
+
+
+def make_realistic_data_gen_runner(provider):
+    """`realistic_data_gen`: attach admitted realistic value domains before `generate`."""
+
+    def run_realistic_data_gen(engine: Engine, task: TaskIR) -> StageOutcome:
+        from elt_taskgen.generation import realistic_data_gen
+
+        result = realistic_data_gen.realistic_data_gen(task, provider)
+        return StageOutcome(
+            VERDICT_PASS,
+            StagePayload(detail=result.detail, data=result.data),
+            task=result.task if result.changed else None,
+        )
+
+    return run_realistic_data_gen

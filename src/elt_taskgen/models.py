@@ -1378,6 +1378,66 @@ class PublicSpecification(CanonicalModel):
     models: tuple[PublicModel, ...] = Field(min_length=1)
 
 
+class ValueKind(str, Enum):
+    """How one generated column draws its realistic values."""
+
+    INTEGER_RANGE = "integer_range"
+    NUMBER_RANGE = "number_range"
+    DATE_RANGE = "date_range"
+    TIMESTAMP_RANGE = "timestamp_range"
+    CHOICE = "choice"
+    DATE_TEXT = "date_text"
+    TIMESTAMP_TEXT = "timestamp_text"
+    CODE = "code"
+    BOOLEAN = "boolean"
+
+
+class ColumnValueSpec(CanonicalModel):
+    """Realistic value domain for one generated, non-key column."""
+
+    column: str = Field(min_length=1)
+    kind: ValueKind
+    minimum: float | None = None
+    maximum: float | None = None
+    step: float | None = None
+    start: str | None = None
+    end: str | None = None
+    values: tuple[str, ...] = ()
+    weights: tuple[float, ...] = ()
+    prefix: str = ""
+    digits: int | None = None
+    true_rate: float | None = None
+    follows: str = ""
+    max_gap: int | None = None
+
+
+class TableValueSpec(CanonicalModel):
+    """Realistic value domains for one table, plus within-row date orderings."""
+
+    table: str = Field(min_length=1)
+    columns: tuple[ColumnValueSpec, ...] = ()
+    ordered: tuple[tuple[str, ...], ...] = ()
+
+
+class RealisticDataSpec(CanonicalModel):
+    """Value domains proposed by a model and admitted by code for generated rows.
+
+    ``schema_sha256`` binds the spec to the tables it was written for. An empty
+    ``tables`` with a ``fallback_reason`` records that generation keeps the
+    type-based values.
+    """
+
+    version: str = "realistic-data-v1"
+    schema_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    prompt_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    model: str = ""
+    tables: tuple[TableValueSpec, ...] = ()
+    fallback_reason: str = ""
+
+    def table(self, name: str) -> TableValueSpec | None:
+        return next((t for t in self.tables if t.table == name), None)
+
+
 class TaskIR(CanonicalModel):
     """A complete, frozen data project.
 
@@ -1424,6 +1484,8 @@ class TaskIR(CanonicalModel):
     reference: ReferenceSolution | None = None
     attack_cases: tuple[AttackCase, ...] = ()
 
+    realistic_data: RealisticDataSpec | None = None
+
     # --- volatile (excluded from content_hash) ---
     status: TaskStatus = TaskStatus.DRAFT
     revisions: tuple[TaskRevision, ...] = ()
@@ -1433,6 +1495,8 @@ class TaskIR(CanonicalModel):
         data = handler(self)
         if data.get("public_specification") is None:
             data.pop("public_specification", None)
+        if data.get("realistic_data") is None:
+            data.pop("realistic_data", None)
         return data
 
     # -- validators --------------------------------------------------------

@@ -35,6 +35,7 @@ PROSE_ROLES: frozenset[str] = frozenset(
     {
         "semantic_author",
         "public_model_author",
+        "realistic_data_author",
         "independent_implementer",
         "independent_loader",
         REPAIR_PROPOSER_ROLE,

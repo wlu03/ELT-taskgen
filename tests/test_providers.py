@@ -2729,6 +2729,7 @@ class PromptCacheGateTest(unittest.TestCase):
         # limits; no role enables prompt caching.
         declared_caps = {
             "public_model_author": 0.75,
+            "realistic_data_author": 0.50,
             "ambiguity_critic": 1.00,
             "population_adversary": 1.00,
             "shortcut_attacker": 1.00,
@@ -2907,6 +2908,7 @@ class PromptCacheGateTest(unittest.TestCase):
                 live.usd_caps(),
                 {
                     "public_model_author": 0.75,
+                    "realistic_data_author": 0.5,
                     "independent_implementer": 0.5,
                     "independent_loader": 0.2,
                     "population_adversary": 1.0,
@@ -2919,7 +2921,8 @@ class PromptCacheGateTest(unittest.TestCase):
                 set(live.declared_usd_caps()),
                 {"ambiguity_critic", "population_adversary", "shortcut_attacker",
                  "feasibility_reviewer", "semantic_author", "repair_proposer",
-                 "independent_implementer", "independent_loader", "public_model_author"},
+                 "independent_implementer", "independent_loader", "public_model_author",
+                 "realistic_data_author"},
             )
             for role_name in ("ambiguity_critic", "feasibility_reviewer"):
                 self.assertTrue(live.for_role(role_name).cap_declared_but_disabled, role_name)

@@ -121,6 +121,7 @@ _RUNTIME_KEYWORDS = ("environment", "render", "rebuild", "connection", "docker",
 _STAGE_FALLBACK: dict[str, RepairRoute] = {
     "intake": RepairRoute.SPECIFICATION,
     "contamination_pre": RepairRoute.FATAL,
+    "realistic_data_gen": RepairRoute.POPULATION,
     "generate": RepairRoute.POPULATION,
     "reference": RepairRoute.RUNTIME,
     "author": RepairRoute.SPECIFICATION,

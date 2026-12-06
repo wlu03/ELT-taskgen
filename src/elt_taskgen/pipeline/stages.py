@@ -65,6 +65,7 @@ def build_stage_runners(
         # The intake filters gate `contamination_pre` and the execution-effect filter
         # gates `reference`: deterministic, and before any provider call.
         StageName.CONTAMINATION_PRE: _pipeline_generation._with_intake_filters(_pipeline_generation.run_contamination_pre),
+        StageName.REALISTIC_DATA_GEN: _pipeline_generation.make_realistic_data_gen_runner(provider),
         StageName.GENERATE: _pipeline_generation.run_generate,
         StageName.REFERENCE: _with_attack_matrix_precheck(
             _pipeline_generation._with_execution_effect_filter(_pipeline_generation.run_reference_stage)

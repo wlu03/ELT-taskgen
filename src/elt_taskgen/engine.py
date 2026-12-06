@@ -135,6 +135,7 @@ class StageName(str, Enum):
 
     INTAKE = "intake"
     CONTAMINATION_PRE = "contamination_pre"
+    REALISTIC_DATA_GEN = "realistic_data_gen"
     GENERATE = "generate"
     REFERENCE = "reference"
     AUTHOR = "author"

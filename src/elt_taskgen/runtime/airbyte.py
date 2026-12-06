@@ -51,6 +51,7 @@ class AirbyteSyncReceipt:
     statuses: dict[str, str]
 
 
+# An incomplete job can still retry, even though its latest attempt failed.
 AIRBYTE_TERMINAL_JOB_STATUSES = frozenset({"succeeded", "failed", "cancelled", "canceled"})
 _WORKSPACE_ID = re.compile(r"^[0-9a-fA-F-]{36}$")
 

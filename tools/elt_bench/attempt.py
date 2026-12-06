@@ -14,6 +14,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import threading
+import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from cryptography.hazmat.primitives import serialization
@@ -21,13 +22,18 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 import snowflake.connector
 import yaml
 
-from common import PROFILE, REPO, SanitizedCommandRunner, cleanup_snowflake, environment_variables, read, write
-from elt_taskgen.runtime.airbyte import AirbyteClient, access_token_provider
+from common import (
+    PROFILE, REPO, SanitizedCommandRunner, begin_snowflake_grading, cleanup_snowflake,
+    environment_variables, qualify_snowflake, read, write,
+)
+from elt_taskgen.runtime.airbyte import (
+    AIRBYTE_TERMINAL_JOB_STATUSES, AirbyteClient, access_token_provider,
+)
 from elt_taskgen.runtime.airbyte_gateway import AirbyteGateway, BasicCredential, ForwardResult, make_handler
 from elt_taskgen.runtime.bootstrap import bootstrap_task_airbyte
-from elt_taskgen.runtime.process import DockerRunner, ProcessFailure
+from elt_taskgen.runtime.process import ProcessFailure
 from elt_taskgen.runtime.process_compliance import find_terraform_state, terraform_state_connections
-from elt_taskgen.runtime.snowflake import _existing_owned, provision_attempt, quote_identifier
+from elt_taskgen.runtime.snowflake import provision_attempt, quote_identifier
 from elt_taskgen.runtime.source_environment import SourceEnvironment, _compose_document, _safe_project
 from elt_taskgen.runtime.source_server import load_routes
 
@@ -42,6 +48,11 @@ EVALUATION_AGENTS = {
 }
 UUID=re.compile(r"[0-9a-fA-F-]{36}")
 PREFIX="/api/public/v1/"
+AIRBYTE_PROVIDER_GUIDANCE = (
+    'For the Airbyte Terraform provider, read the username, password, and server_url from '
+    'yamldecode(file("${path.module}/../config.yaml")).Airbyte.config at runtime. '
+    'The displayed credential placeholder is redaction. Reference the config fields in code.'
+)
 
 
 def prepare_airbyte(public, answer, task_id, client, workspace_id, config):
@@ -311,14 +322,112 @@ def write_state(out, state, **extra):
     print(state,flush=True)
 
 
-def install_attempt_inputs(public, inputs, cfg, pem, scoped, workspace, server_port, credential, sfhost):
+def remove_agent_container(container):
+    names = subprocess.check_output(["docker", "ps", "-a", "--format", "{{.Names}}"], text=True, timeout=20)
+    if container in names.splitlines():
+        subprocess.run(["docker", "rm", "-f", container], check=True, capture_output=True, timeout=30)
+    names = subprocess.check_output(["docker", "ps", "-a", "--format", "{{.Names}}"], text=True, timeout=20)
+    if container in names.splitlines():
+        raise RuntimeError("Agent container still exists")
+
+
+def remove_attempt_workspace(client, workspace_id):
+    client.delete_workspace(workspace_id)
+    if any(record.get("workspaceId") == workspace_id for record in client.iter_workspaces()):
+        raise RuntimeError("Task Airbyte workspace still exists")
+
+
+def stop_attempt_sources(env, agent_network=None):
+    env.stop()
+    networks = subprocess.check_output(["docker", "network", "ls", "--format", "{{.Name}}"], text=True, timeout=20)
+    if {env.network, agent_network} & set(networks.splitlines()):
+        raise RuntimeError("Task source network still exists")
+
+
+def detach_egress(container, network):
+    subprocess.run(["docker", "network", "disconnect", network, container],
+                   check=True, capture_output=True, timeout=30)
+
+
+def start_desktop_relay(name, agent, gateway_port, sf_host, runenv):
+    from desktop_relay import CONTROL_PORT
+    script = Path(__file__).with_name("desktop_relay.py")
+    subprocess.run([
+        "docker", "run", "--rm", "--detach", "--pull=never", "--name", name,
+        "--network", "bridge", "--publish", f"127.0.0.1::{CONTROL_PORT}",
+        "--user", f"{os.getuid()}:{os.getgid()}", "--cap-drop=ALL", "--read-only",
+        "--security-opt=no-new-privileges", "--pids-limit=96", "--memory=128m",
+        "--mount", f"type=bind,src={script},dst=/relay.py,readonly",
+        "--entrypoint", "python", runenv["ELT_EVAL_SWE_IMAGE"],
+        "/relay.py", agent, str(gateway_port), sf_host,
+    ], check=True, capture_output=True, timeout=30)
+    address = subprocess.check_output(["docker", "port", name, f"{CONTROL_PORT}/tcp"],
+                                      text=True, timeout=20).strip()
+    match = re.fullmatch(r"127\.0\.0\.1:(\d+)", address)
+    if not match:
+        raise RuntimeError("Docker Desktop did not bind SWE-ReX control to loopback")
+    return int(match[1])
+
+
+def connect_egress(container, network):
+    subprocess.run(["docker", "network", "connect", "--alias", "elt-egress", network, container],
+                   check=True, capture_output=True, timeout=30)
+
+
+def remove_grading_network(name):
+    subprocess.run(["docker", "network", "rm", name], check=True, capture_output=True, timeout=30)
+
+
+def settle_development_syncs(client, job_ids, *, timeout=480, poll_interval=5):
+    """Drain jobs submitted by the actor before inspecting or replacing development."""
+    pending = {int(job_id) for job_id in job_ids}
+    statuses = {}
+    deadline = time.monotonic() + timeout
+    while pending:
+        for job_id in tuple(pending):
+            status = client.job_status(job_id)
+            if status in AIRBYTE_TERMINAL_JOB_STATUSES:
+                statuses[job_id] = status
+                pending.remove(job_id)
+        if pending:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Development sync jobs did not settle before grading")
+            time.sleep(poll_interval)
+    return statuses
+
+
+def replay_destinations(client, connection_ids, destination_configs, development, grading, old_pem, new_pem):
+    destination_ids = {client.request("GET", f"connections/{connection_id}")["destinationId"]
+                       for connection_id in connection_ids}
+    for destination_id in sorted(destination_ids):
+        config = destination_configs.get(destination_id)
+        if not isinstance(config, dict):
+            raise RuntimeError("Replay destination was not created through the task gateway")
+        if str(config.get("username", "")).casefold() != development["user"].casefold():
+            raise RuntimeError("Replay destination does not use the development identity")
+        credentials = config.get("credentials")
+        if not isinstance(credentials, dict):
+            raise RuntimeError("Replay destination is missing its key-pair configuration")
+        # Preserve the connector's wire schema and replace only the generation-specific key value.
+        key_fields = [name for name, value in credentials.items()
+                      if name == "private_key" and isinstance(value, str) and value.strip() == old_pem.decode().strip()]
+        if len(key_fields) != 1:
+            raise RuntimeError("Replay destination key does not match the task's development key")
+        client.request("PATCH", f"destinations/{destination_id}", {"configuration": {
+            "username": grading["user"],
+            "credentials": {**credentials, key_fields[0]: new_pem.decode()},
+        }})
+
+
+def install_attempt_inputs(public, inputs, cfg, pem, scoped, workspace, server_port, credential, sfhost,
+                           *, gateway_host="host.docker.internal"):
     shutil.copytree(public, inputs)
     keyfile = inputs / "snowflake_key.p8"
     keyfile.write_bytes(pem)
     keyfile.chmod(0o600)
     ab = cfg["Airbyte"]["config"]
     ab.update(username=scoped.username, password=scoped.password, workspace_id=workspace,
-              server_url=f"http://host.docker.internal:{server_port}/api/public/v1/")
+              server_url=f"http://{gateway_host}:{server_port}/api/public/v1/")
     destination = cfg["snowflake"]["config"]
     destination.pop("password", None)
     destination.update(account=credential["account"], username=credential["user"],
@@ -329,6 +438,8 @@ def install_attempt_inputs(public, inputs, cfg, pem, scoped, workspace, server_p
         **credential, "authenticator": "SNOWFLAKE_JWT", "private_key_file": "/workspace/snowflake_key.p8",
     })
     shutil.copyfile(Path(__file__).with_name("sync_jobs.py"), inputs / "sync_jobs.py")
+    with (inputs / "documentation" / "airbyte_Provider.md").open("a") as guide:
+        guide.write("\n\n## Airbyte authentication in this workspace\n\n" + AIRBYTE_PROVIDER_GUIDANCE + "\n")
     with (inputs / "documentation" / "trigger_job.md").open("a") as guide:
         guide.write(
             "\n\n## Trigger and monitor syncs in this workspace\n\n"
@@ -354,7 +465,11 @@ def install_attempt_inputs(public, inputs, cfg, pem, scoped, workspace, server_p
             )
 
 
-def replay_saved_submission(archived, workspace, inputs, out, runenv, scoped, pem):
+def replay_saved_submission(archived, workspace, inputs, out, runenv, scoped, pem, network,
+                            *, result_file, host_gateway):
+    from swe_worker import swe_docker_args
+    from grade import sync_results
+
     original = read(archived / "result.json")
     if original["status"] != "infrastructure_error":
         raise ValueError("Saved replay requires an attempt interrupted during grading")
@@ -362,25 +477,41 @@ def replay_saved_submission(archived, workspace, inputs, out, runenv, scoped, pe
     shutil.copytree(inputs, workspace)
     shutil.copytree(archived / "submission", workspace / "elt", dirs_exist_ok=True)
     elt = workspace / "elt"
-    runner = DockerRunner(workspace, runenv["TERRAFORM_RUNNER_IMAGE"], lane="cloud-egress", timeout=240,
-                          host_runner=SanitizedCommandRunner([scoped.password, *pem.decode().splitlines()[1:-1]]))
-    runner.run(("terraform", "init", "-input=false"), cwd=elt)
+    runner = SanitizedCommandRunner([scoped.password, *pem.decode().splitlines()[1:-1]])
+    terraform = [
+        "docker", "run", "--rm", *swe_docker_args(network, workspace), "--workdir", "/workspace/elt",
+        "--entrypoint", "terraform", runenv["TERRAFORM_RUNNER_IMAGE"],
+    ]
+    runner.run([*terraform, "init", "-input=false"])
     try:
-        runner.run(("terraform", "apply", "-input=false", "-auto-approve", "-parallelism=1"), cwd=elt)
+        runner.run([*terraform, "apply", "-input=false", "-auto-approve", "-parallelism=1"])
     except ProcessFailure:
         # A failed apply can still register the subset of connections recorded by the original attempt.
         if not find_terraform_state(elt):
             raise
     state = find_terraform_state(elt)
-    if not state or len(terraform_state_connections(state)) != expected_connections:
+    connections = terraform_state_connections(state) if state else {}
+    if len(connections) != expected_connections:
         raise ValueError("Archived Terraform did not recreate the original number of connections")
-    shutil.copyfile(archived / "spider_result.json", out / "spider_result.json")
+    if original["airbyte_request_counts"].get("POST jobs 200", 0) == expected_connections:
+        client = AirbyteClient(host_gateway, scoped.username, scoped.password, timeout=30)
+        for _, _, status in sync_results(client, sorted(connections), workers=4):
+            if status != "succeeded":
+                raise RuntimeError("Saved submission development sync failed during replay")
+    shutil.copyfile(archived / result_file, out / result_file)
     shutil.copyfile(archived / "agent_status.json", out / "agent_status.json")
     return {"agent": original["agent"], "saved_submission_replayed": str(archived),
             "replay_model_calls": 0, "original_registered_connections": expected_connections}
 
 
-def run_one(root, out, selected, *, archived=None, agent="spider", smoke=False):
+def run_one(root, out, selected, *, archived=None, agent="spider", smoke=False, reference=False, desktop=False):
+    from security import (
+        EGRESS_PROXY, agent_gateway_address, qualification_digest, require_launch_preflight,
+        require_live_isolation, require_reference_canary, safe_agent_network,
+    )
+    require_launch_preflight(root, agent, desktop=desktop)
+    if not reference and not smoke:
+        require_reference_canary(root, desktop=desktop)
     agent_name, model, key_name, interpreter, worker_script, upstream_dir, result_file = EVALUATION_AGENTS[agent]
     roster=read(root/"readiness.json")["records"]
     record=next(r for r in roster.values() if r["task_id"]==selected)
@@ -390,7 +521,7 @@ def run_one(root, out, selected, *, archived=None, agent="spider", smoke=False):
     db=record["database"]
     cfg=yaml.safe_load((public/"config.yaml").read_text())
     runenv=environment_variables()
-    if archived is None and not smoke and not runenv.get(key_name):
+    if not reference and not archived and not smoke and not runenv.get(key_name):
         raise ValueError(f"{key_name} is missing")
     base=read(REPO/"secrets"/"airbyte-base.json")
     shared=read(REPO/"secrets"/"airbyte-gateway.json")
@@ -404,11 +535,14 @@ def run_one(root, out, selected, *, archived=None, agent="spider", smoke=False):
         env_dir.mkdir()
         project=_safe_project(selected,"development",str(tmp))
         network=project+"-source-network"
+        agent_network=project+"-agent-network"
         env=SourceEnvironment(root,selected,"development",env_dir,rendered,answer/"sources_serving.json",
                               env_dir/"compose.yaml",project,network)
         source_server=Path(sys.modules[load_routes.__module__].__file__)
-        env.compose_path.write_text(yaml.safe_dump(_compose_document(
-            rendered_root=rendered,manifest_path=env.manifest_path,server_script=source_server,network=network)))
+        compose = _compose_document(
+            rendered_root=rendered, manifest_path=env.manifest_path, server_script=source_server, network=network)
+        safe_agent_network(compose, agent_network)
+        env.compose_path.write_text(yaml.safe_dump(compose))
         key=rsa.generate_private_key(public_exponent=65537,key_size=2048)
         pem=key.private_bytes(serialization.Encoding.PEM,serialization.PrivateFormat.PKCS8,serialization.NoEncryption())
         public_key=base64.b64encode(key.public_key().public_bytes(serialization.Encoding.DER,serialization.PublicFormat.SubjectPublicKeyInfo)).decode()
@@ -416,19 +550,32 @@ def run_one(root, out, selected, *, archived=None, agent="spider", smoke=False):
         workspace=None
         provisioned=False
         started=False
+        proxy_attached=False
+        grading_started=False
         server=None
         container="spider-gpt4o-"+secrets.token_hex(8)
-        summary={"task_id":selected,"model":model,"agent":agent_name,"solver_population":"development"}
+        proxy = "elt-desktop-relay-" + secrets.token_hex(8) if desktop else runenv["ELT_EVAL_EGRESS_PROXY_CONTAINER"]
+        grading_network = project+"-grading-network" if desktop else None
+        summary={"task_id":selected,"model":model,"agent":agent_name,"solver_population":"development",
+                 "qualification_sha256": qualification_digest(root), "reference_canary": reference,
+                 "deployment_lane": "docker_desktop" if desktop else "attested_linux"}
         try:
             write_state(out,"provisioning_snowflake",task_id=selected)
             admin=snowflake.connector.connect(connection_name=PROFILE,
                 connections_file_path=Path.home()/".snowflake"/"connections.toml",login_timeout=15,network_timeout=30)
-            with admin.cursor() as cur:
-                if any(_existing_owned(cur,db).values()):
-                    raise ValueError("The attempt namespace already exists")
+            policy = runenv.get("ELT_EVAL_SNOWFLAKE_NETWORK_POLICY")
+            qualify_snowflake(admin, db, policy, desktop=desktop)
             credential=provision_attempt(admin,db,account=str(admin.account),public_key=public_key)
             provisioned=True
+            if policy:
+                with admin.cursor() as cur:
+                    cur.execute("USE ROLE SECURITYADMIN")
+                    cur.execute(f"ALTER USER {quote_identifier(credential['user'])} SET NETWORK_POLICY = {quote_identifier(policy)}")
             sfhost=str(admin.host)
+            if desktop:
+                runenv.setdefault("ELT_EVAL_SNOWFLAKE_HOST", sfhost)
+            if sfhost != runenv["ELT_EVAL_SNOWFLAKE_HOST"]:
+                raise ValueError("Snowflake account differs from the qualified egress endpoint")
             write_state(out,"preparing_airbyte",task_id=selected)
             workspace=direct.create_workspace("ELT GPT4o Spider "+db)
             _,definitions=prepare_airbyte(public,answer,selected,direct,workspace,cfg)
@@ -436,21 +583,40 @@ def run_one(root, out, selected, *, archived=None, agent="spider", smoke=False):
             manifest=read(env.manifest_path)
             fixture_hosts.update(x["bucket"] for x in manifest["tables"].values() if x.get("bucket"))
             bridge=GatewayBridge(scoped,shared,workspace,definitions,sfhost,db,fixture_hosts)
-            server=ThreadingHTTPServer(("0.0.0.0",0),make_handler(bridge))
-            threading.Thread(target=server.serve_forever,daemon=True).start()
             write_state(out,"seeding_development_sources",task_id=selected)
             env.start()
             started=True
+            host_bind = "127.0.0.1" if desktop else agent_gateway_address(agent_network)
+            server=ThreadingHTTPServer((host_bind,0),make_handler(bridge))
+            threading.Thread(target=server.serve_forever,daemon=True).start()
+            control_port = start_desktop_relay(proxy, container, server.server_port, sfhost, runenv) if desktop else None
+            connect_egress(proxy, agent_network)
+            proxy_attached=True
+            require_live_isolation(runenv, agent_network, proxy_container=proxy)
             env.seed()
             inputs=tmp/"input"
+            gateway_host, gateway_port = ("elt-egress", 7801) if desktop else (host_bind, server.server_port)
             install_attempt_inputs(public, inputs, cfg, pem, scoped, workspace,
-                                   server.server_port, credential, sfhost)
-            if archived:
+                                   gateway_port, credential, sfhost, gateway_host=gateway_host)
+            if reference:
+                from reference_canary import run_reference
+                write_state(out, "running_reference", task_id=selected)
+                work = tmp / "workspace"
+                shutil.copytree(inputs, work)
+                run_reference(inputs, work, answer, record, cfg, credential, agent_network, runenv,
+                              host_gateway=f"http://{host_bind}:{server.server_port}/api/public/v1/")
+                summary["agent"] = {"status": "reference", "model_calls": 0, "model_cost_usd": 0.0}
+            elif archived:
                 write_state(out, "replaying_saved_terraform", task_id=selected)
-                summary.update(replay_saved_submission(archived, tmp/"workspace", inputs, out, runenv, scoped, pem))
+                summary.update(replay_saved_submission(
+                    archived, tmp/"workspace", inputs, out, runenv, scoped, pem, agent_network,
+                    result_file=result_file, host_gateway=f"http://{host_bind}:{server.server_port}/api/public/v1/"))
             else:
                 spec={"task_id":selected,"input_dir":str(inputs),"airbyte_password":scoped.password,
-                      "container":container,"network":network,"workspace":str(tmp/"workspace"),"cache":str(tmp/"cache"),
+                      "container":container,"network":agent_network,"workspace":str(tmp/"workspace"),"cache":str(tmp/"cache"),
+                      "agent_image":runenv.get("ELT_EVAL_SWE_IMAGE"),
+                      **({"control_port": control_port} if control_port else {}),
+                      "airbyte_provider_guidance":AIRBYTE_PROVIDER_GUIDANCE,
                       "upstream":str(BENCH/"agents"/upstream_dir),"status":str(out/"agent_status.json"),
                       "result":str(out/result_file),"budget_usd":6.0,"smoke":smoke}
                 write(tmp/"spec.json",spec)
@@ -471,11 +637,55 @@ def run_one(root, out, selected, *, archived=None, agent="spider", smoke=False):
                     raise RuntimeError(f"{agent_name} worker exited before submission")
             summary["airbyte_request_counts"]=bridge.requests.copy()
             summary["airbyte_submission_rejections"]=bridge.submission_rejections.copy()
+            remove_agent_container(container)
+            server.shutdown()
+            server.server_close()
+            server=None
+            detach_egress(proxy, agent_network)
+            proxy_attached=False
+            if bridge.job_connections:
+                write_state(out, "waiting_for_development_syncs", task_id=selected)
+                summary["development_job_status"] = settle_development_syncs(direct, bridge.job_connections)
             write_state(out,"grading",task_id=selected)
-            from grade import grade_and_capture
+            from grade import grade_and_capture, stage_replay_workspace
+
+            def prepare_hidden(workspace_path, connection_ids):
+                nonlocal grading_started
+                if grading_network:
+                    subprocess.run([
+                        "docker", "network", "create", "--internal", "--opt",
+                        "com.docker.network.bridge.host_binding_ipv4=127.0.0.1", grading_network,
+                    ], check=True, capture_output=True, timeout=30)
+                    grading_started = True
+                    connect_egress(proxy, grading_network)
+                    require_live_isolation(runenv, grading_network, proxy_container=proxy)
+                grading_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+                grading_pem = grading_key.private_bytes(
+                    serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+                grading_public = base64.b64encode(grading_key.public_key().public_bytes(
+                    serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)).decode()
+                grading = begin_snowflake_grading(admin, db, credential, grading_public, policy)
+                if reference:
+                    try:
+                        with snowflake.connector.connect(
+                                **credential, authenticator="SNOWFLAKE_JWT", private_key=key,
+                                login_timeout=12, network_timeout=15):
+                            raise RuntimeError("The development credential still works before hidden grading")
+                    except snowflake.connector.Error:
+                        summary["development_credential_revoked"] = True
+                replay_destinations(direct, connection_ids, bridge.destination_configs, credential, grading, pem, grading_pem)
+                replay = stage_replay_workspace(workspace_path, yaml.safe_load((public/"config.yaml").read_text()),
+                                               credential, grading, grading_pem)
+                return replay, grading, grading_key
+
             summary.update(grade_and_capture(tmp/"workspace",out,public,answer,record,credential,key,
-                                             direct,env,workspace))
+                                             direct,env,workspace,prepare_hidden=prepare_hidden,
+                                             redactions=(scoped.password, *pem.decode().splitlines()[1:-1]),
+                                             dbt_env={"HTTPS_PROXY": EGRESS_PROXY}, stop_replay=stop_attempt_sources,
+                                             grading_network=grading_network, sync_workers=4 if desktop else 1))
             summary["status"]="completed"
+        except KeyboardInterrupt:
+            summary.update(status="stopped", error_type="OperatorStop")
         except Exception as exc:
             summary.update(status="infrastructure_error",error_type=type(exc).__name__,
                            error=str(exc).replace(scoped.password,"[redacted]")[:350])
@@ -485,9 +695,12 @@ def run_one(root, out, selected, *, archived=None, agent="spider", smoke=False):
                 server.shutdown()
                 server.server_close()
             for item,enabled,action in (
-                ("container",True,lambda:subprocess.run(["docker","rm","-f",container],capture_output=True)),
-                ("airbyte_workspace",workspace is not None,lambda:direct.delete_workspace(workspace)),
-                ("sources",started,env.stop),
+                ("container",True,lambda:remove_agent_container(container)),
+                ("egress",proxy_attached,lambda:detach_egress(proxy,agent_network)),
+                ("relay",desktop,lambda:remove_agent_container(proxy)),
+                ("grading_network",grading_started,lambda:remove_grading_network(grading_network)),
+                ("airbyte_workspace",workspace is not None,lambda:remove_attempt_workspace(direct,workspace)),
+                ("sources",started,lambda:stop_attempt_sources(env,agent_network)),
                 ("snowflake",provisioned,lambda:cleanup_snowflake(admin,db))):
                 if enabled:
                     try: action(); removed[item]="removed"
@@ -495,6 +708,8 @@ def run_one(root, out, selected, *, archived=None, agent="spider", smoke=False):
             if admin:
                 admin.close()
             summary["cleanup"]=removed
+            if any(status != "removed" for status in removed.values()):
+                summary.update(status="infrastructure_error", error_type="CleanupVerificationError")
             write(out/"result.json",summary)
             write_state(out,summary["status"],task_id=selected)
     return summary
@@ -509,13 +724,19 @@ if __name__=="__main__":
     parser.add_argument("--replay-submission", type=Path)
     parser.add_argument("--agent", choices=tuple(EVALUATION_AGENTS), default="spider")
     parser.add_argument("--smoke", action="store_true")
+    parser.add_argument("--reference-canary", action="store_true")
+    parser.add_argument("--docker-desktop", action="store_true")
     args = parser.parse_args()
-    if args.smoke and args.agent != "swe":
-        parser.error("--smoke is supported for SWE-agent")
+    if (args.smoke or args.reference_canary) and args.agent != "swe":
+        parser.error("Canary and smoke modes require SWE-agent")
     root = args.root.resolve()
     selected = args.task_id or read(root/"source_canary"/"report.json")["task_id"]
+    output = args.out.resolve()
+    if args.reference_canary:
+        from security import reference_canary_output
+        output = reference_canary_output(root)
     with (root/"spider-runtime.lock").open("a") as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        result = run_one(root,args.out.resolve(),selected,archived=args.replay_submission,
-                         agent=args.agent,smoke=args.smoke)
+        result = run_one(root,output,selected,archived=args.replay_submission,
+                         agent=args.agent,smoke=args.smoke,reference=args.reference_canary,desktop=args.docker_desktop)
     raise SystemExit(0 if result["status"] == "completed" else 1)

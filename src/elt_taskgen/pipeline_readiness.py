@@ -66,6 +66,7 @@ _SELECTION_STAGES = frozenset(
 
 # Stage seals use logical paths so equivalent installations share identity.
 _CONFIGURED_STAGE_ROLES: dict[StageName, tuple[str, ...]] = {
+    StageName.REALISTIC_DATA_GEN: ("realistic_data_author",),
     StageName.AUTHOR: ("semantic_author",),
     StageName.REVIEW: (
         "ambiguity_critic",
@@ -169,6 +170,12 @@ _CONFIGURED_STAGE_MODULES: dict[StageName, tuple[str, ...]] = {
         "elt_taskgen.generation.difficulty_profiles",
         *_MART_PLAN_IMPLEMENTATION_MODULES,
         "elt_taskgen.provenance",
+    ),
+    StageName.REALISTIC_DATA_GEN: (
+        "elt_taskgen.pipeline.generation",
+        "elt_taskgen.generation.realistic_data_gen",
+        "elt_taskgen.generation.source_data",
+        "elt_taskgen.review.model_specification",
     ),
     StageName.GENERATE: (
         "elt_taskgen.pipeline.generation",
@@ -363,6 +370,7 @@ _CONFIGURED_STAGE_MODULES: dict[StageName, tuple[str, ...]] = {
 
 # Map durable provider roles to stages; keep unknown roles as ``unattributed``.
 DEFAULT_ROLE_STAGE_MAP: dict[str, str] = {
+    "realistic_data_author": StageName.REALISTIC_DATA_GEN.value,
     "semantic_author": StageName.AUTHOR.value,
     "ambiguity_critic": StageName.REVIEW.value,
     "population_adversary": StageName.REVIEW.value,

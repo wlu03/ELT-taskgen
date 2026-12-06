@@ -177,6 +177,7 @@ class TestLedger(EngineTestCase):
             [
                 "intake",
                 "contamination_pre",
+                "realistic_data_gen",
                 "generate",
                 "reference",
                 "author",

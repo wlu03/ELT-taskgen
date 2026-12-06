@@ -151,7 +151,7 @@ Aug-12 drive an `argparse` **exit 2** (verified by execution, both still exit 2)
 
 | You might type | Result | What actually reaches that stage |
 |---|---|---|
-| `elt-taskgen author …` | **exit 2**, `invalid choice: 'author'` | `elt-taskgen review` — AUTHOR is ladder stage 5, run inside it (the subcommand's own help reads "semantic authoring + council review") |
+| `elt-taskgen author …` | **exit 2**, `invalid choice: 'author'` | `elt-taskgen review` — AUTHOR is ladder stage 6, run inside it (the subcommand's own help reads "semantic authoring + council review") |
 
 Complete subcommand list (`elt-taskgen --help` is the authority; there is no `demo`,
 it was removed 2026-08-14):

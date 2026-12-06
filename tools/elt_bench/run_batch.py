@@ -13,6 +13,9 @@ from urllib.request import Request, urlopen
 
 from common import environment_variables, read, write
 from attempt import EVALUATION_AGENTS, run_one
+from security import (
+    EvaluationSecurityError, load_desktop_config, qualification_digest, require_launch_preflight, require_reference_canary,
+)
 
 HIDDEN=("primary","resampled","counterfactual","stress")
 
@@ -24,8 +27,9 @@ def summarize(output, plan, state, blocked=None):
         if not path.is_file():
             continue
         report=read(path)
+        agent=report.get("agent")
         row={"task_id":item["task_id"],"status":report["status"],
-             "model_cost_usd":report.get("agent",{}).get("model_cost_usd",0),
+             "model_cost_usd":agent.get("model_cost_usd",0) if isinstance(agent, dict) else 0,
              "expected_marts":item["marts"]}
         if report["status"]=="completed":
             for pop in HIDDEN:
@@ -86,8 +90,13 @@ def opus_api_preflight():
     return None
 
 
-def main(root,canary,agent="spider",run_first=False):
+def main(root,canary,agent="spider",run_first=False,canary_only=False,desktop=False,reviewed_through=0):
     output=root/"agent_runs"
+    status_path = output / "batch_status.json"
+    if status_path.is_file() and read(status_path).get("status") == "stopped":
+        print("This evaluation is stopped. Use a new evaluation directory after qualification.", flush=True)
+        return
+    output.mkdir(mode=0o700, exist_ok=True)
     first=read(root/"source_canary/report.json")["task_id"]
     roster=read(root/"readiness.json")["records"]
     lookup={r["task_id"]:r for r in roster.values()}
@@ -96,12 +105,26 @@ def main(root,canary,agent="spider",run_first=False):
     agent_name, model, *_ = EVALUATION_AGENTS[agent]
     plan={"model":model,"agent":agent_name,
           "model_budget_stop_usd_per_task":6,"solver_population":"development",
+          "deployment_lane": "docker_desktop" if desktop else "attested_linux",
           "hidden_populations":HIDDEN,
           "tasks":[{"task_id":t,"output":canary if i==0 else f"task-{i+1:02d}",
                     "marts":lookup[t]["marts"]} for i,t in enumerate(tasks)]}
     if agent == "spider":
         plan["turns_per_task"] = 100
     write(output/"batch_plan.json",plan)
+    try:
+        require_launch_preflight(root, agent, desktop=desktop)
+        require_reference_canary(root, desktop=desktop)
+    except (EvaluationSecurityError, OSError, ValueError) as error:
+        reason = str(error) if isinstance(error, EvaluationSecurityError) else "Frozen data could not be verified"
+        summarize(output, plan, "paused", reason)
+        print(reason, flush=True)
+        return
+    if not canary_only and not desktop:
+        reviewed = output / canary / "result.json"
+        if not reviewed.is_file() or read(reviewed).get("qualification_sha256") != qualification_digest(root):
+            summarize(output, plan, "paused", "Run and review the agent canary before releasing the full queue")
+            return
     if agent == "swe":
         blocked = opus_api_preflight()
         if blocked:
@@ -110,8 +133,11 @@ def main(root,canary,agent="spider",run_first=False):
             return
     summarize(output,plan,"running" if run_first else "waiting_for_live_canary")
     until=time.monotonic()+7200
-    for item in plan["tasks"]:
+    for position, item in enumerate(plan["tasks"], 1):
         out=output/item["output"]
+        if position <= reviewed_through and not (out/"result.json").is_file():
+            summarize(output, plan, "paused", "A reviewed task result is missing")
+            return
         if item["output"]==canary and not run_first:
             while not (out/"result.json").is_file():
                 if time.monotonic()>until:
@@ -126,13 +152,28 @@ def main(root,canary,agent="spider",run_first=False):
             else:
                 with (root/"spider-runtime.lock").open("a") as lock:
                     fcntl.flock(lock,fcntl.LOCK_EX)
-                    report=run_one(root,out,item["task_id"],agent=agent)
-        if report["status"]!="completed":
+                    try:
+                        report=run_one(root,out,item["task_id"],agent=agent,desktop=desktop)
+                    except EvaluationSecurityError as error:
+                        summarize(output, plan, "paused", str(error))
+                        return
+        if report["status"]!="completed" or any(v != "removed" for v in report.get("cleanup", {}).values()):
             summarize(output,plan,"paused",f"Infrastructure error in {item['output']}")
             return
         blocked_requests=unresolved_gateway_errors(out,report)
         if blocked_requests:
             summarize(output,plan,"paused",f"Review {blocked_requests} gateway errors in {item['output']}")
+            return
+        if canary_only:
+            summarize(output, plan, "paused", "Canary completed for operator review")
+            return
+        if desktop and position % 5 == 0 and position > reviewed_through:
+            checkpoint = output / f"checkpoint-{position:02d}.json"
+            write(checkpoint, {
+                "through_task": position, "status": "awaiting_review",
+                "result_paths": [part["output"] + "/result.json" for part in plan["tasks"][position - 5:position]],
+            })
+            summarize(output, plan, "paused_for_review", f"Review tasks {position - 4}–{position}")
             return
         summarize(output,plan,"running")
     summarize(output,plan,"completed")
@@ -144,5 +185,19 @@ if __name__=="__main__":
     parser.add_argument("--canary",default="canary-02")
     parser.add_argument("--agent", choices=tuple(EVALUATION_AGENTS), default="spider")
     parser.add_argument("--run-first", action="store_true")
+    parser.add_argument("--canary-only", action="store_true")
+    parser.add_argument("--preflight-only", action="store_true")
+    parser.add_argument("--docker-desktop", action="store_true")
+    parser.add_argument("--reviewed-through", type=int, choices=range(0, 51, 5), default=0)
     args=parser.parse_args()
-    main(args.root.resolve(),args.canary,args.agent,args.run_first)
+    root = args.root.resolve()
+    if args.docker_desktop:
+        load_desktop_config(root)
+    if args.preflight_only:
+        try:
+            require_launch_preflight(root, args.agent, desktop=args.docker_desktop)
+        except (EvaluationSecurityError, OSError, ValueError) as error:
+            parser.exit(1, f"Preflight blocked: {error}\n")
+        print("Launch preflight passed")
+        sys.exit(0)
+    main(root,args.canary,args.agent,args.run_first,args.canary_only,args.docker_desktop,args.reviewed_through)

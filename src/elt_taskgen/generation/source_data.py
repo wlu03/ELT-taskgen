@@ -34,6 +34,7 @@ from elt_taskgen.models import (
     canonical_json,
     derive_seed,
 )
+from elt_taskgen.generation import realistic_data_gen
 from elt_taskgen.sql_identifiers import quote_sql_identifier
 
 # Fixed epoch for temporal synthesis — a constant, never the wall clock.
@@ -483,23 +484,27 @@ def _synth_value(
     *,
     sample_index: int = 0,
     variant_offset: int = 0,
+    realistic=None,
+    realistic_palette: tuple = (),
 ):
     """Type-driven value synthesis from the column's own stream.
 
     ``sample_index`` counts non-NULL synthesized values in this column.  Fixed
     boundary cases therefore cannot disappear merely because an earlier row was
-    selected for the population's NULL slice.
+    selected for the population's NULL slice. ``realistic`` replaces only the
+    final random draw and ``realistic_palette`` only the tie palette; edge-case
+    values are unchanged.
     """
     t = col.type
     if t is ColumnType.INTEGER:
         if policy.palette:
             return _tie_value(
-                (1, 2, 3),
+                realistic_palette or (1, 2, 3),
                 sample_index=sample_index,
                 variant_offset=variant_offset,
                 run_length=policy.tie_run_length,
             )
-        return stream.randint(1, 100)
+        return realistic.sample(stream) if realistic else stream.randint(1, 100)
     if t is ColumnType.BIGINT:
         if (
             policy.adversarial_values
@@ -513,21 +518,21 @@ def _synth_value(
             )
         if policy.palette:
             return _tie_value(
-                (1, 2, 3),
+                realistic_palette or (1, 2, 3),
                 sample_index=sample_index,
                 variant_offset=variant_offset,
                 run_length=policy.tie_run_length,
             )
-        return stream.randint(1, 1_000_000)
+        return realistic.sample(stream) if realistic else stream.randint(1, 1_000_000)
     if t is ColumnType.FLOAT:
         if policy.palette:
             return _tie_value(
-                (5.0, 10.0, 15.0, 25.0),
+                realistic_palette or (5.0, 10.0, 15.0, 25.0),
                 sample_index=sample_index,
                 variant_offset=variant_offset,
                 run_length=policy.tie_run_length,
             )
-        return _grid_value(stream, _FLOAT_GRID)
+        return realistic.sample(stream) if realistic else _grid_value(stream, _FLOAT_GRID)
     if t is ColumnType.DECIMAL:
         if policy.adversarial_values and sample_index < len(_ADVERSARIAL_DECIMAL_VALUES):
             return _variant_value(
@@ -537,7 +542,8 @@ def _synth_value(
             )
         if policy.palette:
             return _tie_value(
-                tuple(
+                realistic_palette
+                or tuple(
                     whole + offset / _DECIMAL_GRID
                     for whole, offset in ((5.0, 1), (10.0, 63), (15.0, 285), (25.0, 505))
                 ),
@@ -547,7 +553,7 @@ def _synth_value(
             )
         # Nine fractional digits exercise DECIMAL(38,9) without converting the
         # physical JSON value into a string (all five source readers stay typed).
-        return _grid_value(stream, _DECIMAL_GRID)
+        return realistic.sample(stream) if realistic else _grid_value(stream, _DECIMAL_GRID)
     if t is ColumnType.TEXT:
         if policy.adversarial_values and sample_index < len(_ADVERSARIAL_TEXT_VALUES):
             return _variant_value(
@@ -555,9 +561,11 @@ def _synth_value(
                 sample_index=sample_index,
                 variant_offset=variant_offset,
             )
+        if realistic:
+            return realistic.sample(stream)
         return f"{col.name}_{stream.randint(0, 999_999):06d}"
     if t is ColumnType.BOOLEAN:
-        return stream.random() < 0.5
+        return realistic.sample(stream) if realistic else stream.random() < 0.5
     if t is ColumnType.DATE:
         if policy.adversarial_values and sample_index < len(_ADVERSARIAL_DATE_VALUES):
             return _variant_value(
@@ -567,11 +575,13 @@ def _synth_value(
             )
         if policy.palette:
             return _tie_value(
-                _ADVERSARIAL_DATE_VALUES,
+                realistic_palette or _ADVERSARIAL_DATE_VALUES,
                 sample_index=sample_index,
                 variant_offset=variant_offset,
                 run_length=policy.tie_run_length,
             )
+        if realistic:
+            return realistic.sample(stream)
         return (_EPOCH_DATE + timedelta(days=stream.randint(0, 364))).isoformat()
     if t is ColumnType.TIMESTAMP:
         if policy.adversarial_values and sample_index < len(_ADVERSARIAL_TIMESTAMP_VALUES):
@@ -582,11 +592,13 @@ def _synth_value(
             )
         if policy.palette:
             return _tie_value(
-                _ADVERSARIAL_TIMESTAMP_VALUES,
+                realistic_palette or _ADVERSARIAL_TIMESTAMP_VALUES,
                 sample_index=sample_index,
                 variant_offset=variant_offset,
                 run_length=policy.tie_run_length,
             )
+        if realistic:
+            return realistic.sample(stream)
         return (_EPOCH_DATETIME + timedelta(seconds=stream.randint(0, 31_535_999))).strftime(
             "%Y-%m-%d %H:%M:%S"
         )
@@ -844,6 +856,12 @@ def _generate_table(
                 col.name,
                 "adversarial-variant",
             )
+            realistic = realistic_data_gen.column_sampler(task, tspec.name, col)
+            realistic_palette = (
+                realistic.palette(_stream(task_id, population, tspec.name, "realistic-palette", col.name))
+                if realistic is not None and policy.palette
+                else ()
+            )
             for i in range(n):
                 if col.nullable and stream.random() < policy.null_value_frac:
                     rows[i][col.name] = None
@@ -854,6 +872,8 @@ def _generate_table(
                         policy,
                         sample_index=sample_index,
                         variant_offset=variant_offset,
+                        realistic=realistic,
+                        realistic_palette=realistic_palette,
                     )
                     sample_index += 1
 
@@ -871,6 +891,13 @@ def _generate_table(
                 for c in tcols:
                     if row[c] is not None:
                         row[c] = next(it)
+
+    realistic_data_gen.apply_orderings(
+        task,
+        tspec.name,
+        rows,
+        lambda column: _stream(task_id, population, tspec.name, "realistic-follows", column),
+    )
 
     if self_rels:
         from elt_taskgen.generation.self_links import assign_self_links
@@ -1267,13 +1294,15 @@ def _population_data_hashes(pop_dir: Path) -> dict[str, str]:
 
 
 def _generator_implementation_sha256() -> str:
-    """Exact source-module identity for the code executing materialization.
+    """Exact identity of the two source modules that draw generated values.
 
     ``GENERATION_POLICY_VERSION`` is the compatibility label; this byte digest
     additionally distinguishes local/editable builds that have not yet bumped
     the package or policy version.
     """
-    return _file_sha256(Path(__file__))
+    return hashlib.sha256(
+        (_file_sha256(Path(__file__)) + _file_sha256(Path(realistic_data_gen.__file__))).encode("ascii")
+    ).hexdigest()
 
 
 def _write_population_manifest(

@@ -400,11 +400,12 @@ not participate in selection.
   task is invalidated. Do not update the literal only to match new output;
   resolve the change that moved the hash. It was unchanged when this runbook
   was verified.
-* The pipeline has **14** ledger stages (`engine.STAGE_ORDER`: intake,
-  contamination_pre, generate, reference, author, review, attack, gates,
-  gates_extract_load, gates_transform, calibrate, contamination_post, select,
-  release). Earlier revisions asserted 13 (predating the two per-unit gate
-  stages) and 15 (predating the removal of `audit`). The ledger is the
+* The pipeline has **15** ledger stages (`engine.STAGE_ORDER`: intake,
+  contamination_pre, realistic_data_gen, generate, reference, author, review,
+  attack, gates, gates_extract_load, gates_transform, calibrate,
+  contamination_post, select, release). Earlier revisions asserted 13
+  (predating the two per-unit gate stages), 15 (predating the removal of
+  `audit`) and 14 (predating `realistic_data_gen`). The ledger is the
   authority; a literal in prose is not.
 * The shared acceptance battery has **13** gates (`gates.GATE_NAMES`:
   trusted-solution, determinism, degenerate-zero, required-mutants,

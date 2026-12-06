@@ -48,9 +48,15 @@ class PopulationMaterializationManifestTests(unittest.TestCase):
             self.assertEqual(
                 generator["policy_version"], source_data.GENERATION_POLICY_VERSION
             )
+            from elt_taskgen.generation import realistic_data_gen
+
+            module_digests = "".join(
+                hashlib.sha256(Path(module.__file__).read_bytes()).hexdigest()
+                for module in (source_data, realistic_data_gen)
+            )
             self.assertEqual(
                 generator["implementation_sha256"],
-                hashlib.sha256(Path(source_data.__file__).read_bytes()).hexdigest(),
+                hashlib.sha256(module_digests.encode("ascii")).hexdigest(),
             )
 
             expected_files = {

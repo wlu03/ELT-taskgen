@@ -27,8 +27,38 @@ Conventions binding on every module:
 * Ports from `elt-training-data/curation/scripts/` note provenance in the
   docstring of the ported function.
 
+### Implementation ownership
+
+The existing CLI and artifact formats use one implementation per responsibility:
+
+* `pipeline/workers.py` executes both corpus and configured-run workers. The
+  caller selects the established failure-accounting policy; configured runs
+  account for the entire roster and pause sequential siblings on shared failures.
+* `pipeline/corpus.py` owns corpus preparation, selection, and release publication.
+  `pipeline/migration.py` owns persisted identity migration and revalidation.
+  `cli.py` adapts command arguments to these services.
+* `generation/recipe_admission.py` owns recipe admission, witness execution,
+  mutation materialization, and counterfactual merging. Families supply plans,
+  source evidence, witnesses, naming, and their bounded retry policy.
+* `generation/plan_ops.py` owns shared plan types and operations;
+  `generation/plan_validation.py` owns validation and semantic certificates.
+  Concrete builders live in `generation/shapes/`, including `rollup.py`.
+  `generation/mart_plan.py` preserves the public imports and shape registry.
+* `review/provider_config.py`, `provider_protocol.py`, and `provider_backends.py`
+  own routing, model-facing contracts, and wire adapters. `review/providers.py`
+  coordinates sessions, replay, and batching, and forwards historical imports
+  to their owners. Tests patch the owning module rather than a compatibility alias.
+* `file_io.py` owns durable replacement of mutable records. Private transcript
+  storage and immutable publication retain their distinct confinement contracts.
+
+Extracted modules remain in the configured-stage implementation seals. A code
+move therefore requires the existing evidence revalidation process; it does not
+upgrade old receipts or make stale evidence current. Recipe IDs, ordering, task
+bytes, and public specifications remain stable. `tests/test_generation_contracts.py`
+checks snapshots captured before the extraction across 30 recipe/shape cases.
+
 **Counts in this document are derived from code.** The pipeline has
-**14** ledger stages (`engine.STAGE_ORDER`), **13** shared-integrity gates
+**15** ledger stages (`engine.STAGE_ORDER`), **13** shared-integrity gates
 (`gates.GATE_NAMES`), and separate EL/T gate rosters
 (`gates.VARIANT_GATE_NAMES`: **15** for `extract_load`, **16** for
 `transform`). Compute these counts from the code. The roster is also
@@ -127,7 +157,8 @@ CREATE TABLE IF NOT EXISTS reports (
   task_id       TEXT NOT NULL,
   revision      INTEGER NOT NULL,
   stage         TEXT NOT NULL,     -- engine.STAGE_ORDER, in sequence order:
-                                   -- 'intake'|'contamination_pre'|'generate'|
+                                   -- 'intake'|'contamination_pre'|
+                                   -- 'realistic_data_gen'|'generate'|
                                    -- 'reference'|'author'|'review'|'attack'|
                                    -- 'gates'|'gates_extract_load'|
                                    -- 'gates_transform'|'calibrate'|

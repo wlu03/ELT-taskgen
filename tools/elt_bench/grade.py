@@ -23,16 +23,19 @@ from elt_taskgen.runtime.source_server import load_routes
 HIDDEN=("primary","resampled","counterfactual","stress")
 
 
-def submission_files(workspace,out):
+class GradingNetworkRunner(DockerRunner):
+    def __init__(self, workspace, image, *, network, host_runner):
+        super().__init__(workspace, image, lane="cloud-egress", timeout=240, host_runner=host_runner)
+        self.network = network
+
+    def _network_options(self):
+        return ["--network", self.network] if self.network else super()._network_options()
+
+
+def submission_files(workspace,out, redactions=()):
     elt=workspace/"elt"
     save=out/"submission"
     save.mkdir(mode=0o700)
-    cfg=yaml.safe_load((workspace/"config.yaml").read_text()) if (workspace/"config.yaml").is_file() else {}
-    value=((cfg.get("Airbyte") or {}).get("config") or {}).get("password")
-    redactions=[value] if isinstance(value,str) and value else []
-    key=workspace/"snowflake_key.p8"
-    if key.is_file() and not key.is_symlink():
-        redactions.extend(key.read_text().splitlines()[1:-1])
     forbidden={".terraform","target","logs","dbt_packages"}
     for src in sorted(elt.rglob("*")):
         if src.is_symlink() or not src.is_file() or src.stat().st_size>1_000_000:
@@ -113,14 +116,47 @@ def stage_grading_inputs(parent, answer, record):
     return staged
 
 
+def stage_replay_workspace(workspace, original_config, development, grading, pem):
+    replay = workspace.parent / "grading-workspace"
+    source = workspace / "elt"
+    if source.is_symlink() or any(path.is_symlink() for path in source.rglob("*")):
+        raise ValueError("Submission contains a symbolic link")
+    shutil.copytree(source, replay / "elt", ignore=shutil.ignore_patterns(
+        ".terraform", "*.tfstate*", "target", "logs", ".git",
+    ))
+    (replay / "config.yaml").write_text(yaml.safe_dump(original_config))
+    key_path = replay / "snowflake_key.p8"
+    key_path.write_bytes(pem)
+    key_path.chmod(0o600)
+    for path in (replay / "elt").rglob("profiles.yml"):
+        profiles = yaml.safe_load(path.read_text())
+        if not isinstance(profiles, dict):
+            continue
+        changed = False
+        for profile in profiles.values():
+            if not isinstance(profile, dict) or not isinstance(profile.get("outputs"), dict):
+                continue
+            for output in profile["outputs"].values():
+                if isinstance(output, dict) and str(output.get("user", "")).upper() == development["user"].upper():
+                    output["user"] = grading["user"]
+                    changed = True
+        if changed:
+            path.write_text(yaml.safe_dump(profiles))
+    return replay
+
+
 def grade_and_capture(workspace,out,public,answer,record,credential,key,direct,source_env,workspace_id,
-                      *,capture_submission=True,sync_workers=1,dbt_host_runner=None):
+                      *,capture_submission=True,sync_workers=1,dbt_host_runner=None,
+                      prepare_hidden=None, redactions=(), dbt_env=None, stop_replay=None,
+                      grading_network=None):
     running = subprocess.check_output(["docker","ps","--filter","name=spider-gpt4o-","--format","{{.Names}}"],text=True)
     if running.strip():
         raise RuntimeError("Agent container remained active before hidden replay")
+    if (workspace / "elt").is_symlink():
+        raise ValueError("Submission directory is a symbolic link")
     summary={}
     if capture_submission:
-        summary["submitted_files"]=submission_files(workspace,out)
+        summary["submitted_files"]=submission_files(workspace,out, redactions)
     db=record["database"]
     airbyte_config = yaml.safe_load((public / "config.yaml").read_text())["Airbyte"]["config"]
     s3_definition = airbyte_config.get("s3_definition_id")
@@ -140,13 +176,17 @@ def grade_and_capture(workspace,out,public,answer,record,credential,key,direct,s
             transform=evaluate_stage2(con,public,answer,population="development",database=db)
             write(out/"development_stage2.json",asdict(transform))
             summary["development_marts_passed"]=sum(transform.mart_scores.values())
-        if not connection_ids:
-            summary["hidden_status"]="no_submitted_terraform_connections"
-            return summary
+    if not connection_ids:
+        summary["hidden_status"]="no_submitted_terraform_connections"
+        return summary
+    if prepare_hidden is not None:
+        workspace, credential, key = prepare_hidden(workspace, connection_ids)
+        params = {**params, **credential, "private_key": key}
+    with snowflake.connector.connect(**params) as con:
         projects=[p for p in (workspace/"elt").rglob("dbt_project.yml") if not p.is_symlink() and "dbt_packages" not in p.parts]
         profiles=[p for p in (workspace/"elt").rglob("profiles.yml") if not p.is_symlink() and "dbt_packages" not in p.parts]
-        runner=DockerRunner(workspace,environment_variables()["DBT_SNOWFLAKE_RUNNER_IMAGE"],
-                            lane="cloud-egress",timeout=240,host_runner=dbt_host_runner)
+        runner=GradingNetworkRunner(workspace,environment_variables()["DBT_SNOWFLAKE_RUNNER_IMAGE"],
+                                    network=grading_network,host_runner=dbt_host_runner)
         source_env.stop()
         hidden={}
         for population in HIDDEN:
@@ -185,7 +225,7 @@ def grade_and_capture(workspace,out,public,answer,record,credential,key,direct,s
                     try:
                         run_stage2_submission(workspace,runner=runner,project_dir=projects[0].parent,
                                               profiles_dir=profiles[0].parent,
-                                              snowflake_keypair_credentials=credential)
+                                              snowflake_keypair_credentials=credential, env=dbt_env)
                     except (ExecutionError, ProcessFailure) as error:
                         if isinstance(error, Stage2PreflightError) and error.code == "dbt-version":
                             raise
@@ -196,7 +236,7 @@ def grade_and_capture(workspace,out,public,answer,record,credential,key,direct,s
                 hidden[population]=result
                 write(out/"hidden_progress.json",hidden)
             finally:
-                replay.stop()
+                replay.stop() if stop_replay is None else stop_replay(replay)
         summary["hidden"]=hidden
         summary["hidden_status"]="graded"
         return summary
