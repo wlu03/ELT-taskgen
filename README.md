@@ -4,6 +4,10 @@ Generate ELT tasks and datasets from five source pools.
 
 Source files -> adapters -> task definitions -> generated data.
 
+Visit ELT related repos: 
+- [ELT-Eval](https://github.com/wlu03/ELT-Eval): Evaluating other data engineering benchmarks using ELT-Bench harnesses with Inkling models
+- [ELT-Environment](https://github.com/wlu03/ELT-Environment): Run ELT-Bench agents on Tinker, grade their submitted ELT pipelines with hidden replay, and train on multi-turn trajectories.
+
 ## 1. Setup
 
 Use Python 3.11 or newer and `uv`. Run these commands from `ELT-taskgen/`:
