@@ -33,7 +33,7 @@ from elt_taskgen.runtime.airbyte_gateway import AirbyteGateway, BasicCredential,
 from elt_taskgen.runtime.bootstrap import bootstrap_task_airbyte
 from elt_taskgen.runtime.process import ProcessFailure
 from elt_taskgen.runtime.process_compliance import find_terraform_state, terraform_state_connections
-from elt_taskgen.runtime.snowflake import provision_attempt, quote_identifier
+from elt_taskgen.runtime.snowflake import connect_profile, provision_attempt, quote_identifier
 from elt_taskgen.runtime.source_environment import SourceEnvironment, _compose_document, _safe_project
 from elt_taskgen.runtime.source_server import load_routes
 
@@ -561,8 +561,7 @@ def run_one(root, out, selected, *, archived=None, agent="spider", smoke=False, 
                  "deployment_lane": "docker_desktop" if desktop else "attested_linux"}
         try:
             write_state(out,"provisioning_snowflake",task_id=selected)
-            admin=snowflake.connector.connect(connection_name=PROFILE,
-                connections_file_path=Path.home()/".snowflake"/"connections.toml",login_timeout=15,network_timeout=30)
+            admin = connect_profile(runenv.get("ELT_EVAL_SNOWFLAKE_PROFILE", PROFILE))
             policy = runenv.get("ELT_EVAL_SNOWFLAKE_NETWORK_POLICY")
             qualify_snowflake(admin, db, policy, desktop=desktop)
             credential=provision_attempt(admin,db,account=str(admin.account),public_key=public_key)

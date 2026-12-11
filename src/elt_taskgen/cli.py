@@ -5849,19 +5849,25 @@ def cmd_runtime_provision_snowflake(args) -> int:
     from elt_taskgen.runtime.snowflake import (
         SnowflakeRuntimeError,
         connect,
+        connect_profile,
         load_credentials,
         provision_attempt,
     )
 
     try:
         with _runtime_secret_output(args.credential_out) as commit:
-            admin = load_credentials(args.admin_snowflake_credential)
-            connection = connect(admin)
+            if args.admin_snowflake_profile is not None:
+                connection = connect_profile(args.admin_snowflake_profile)
+                account = connection.account
+            else:
+                admin = load_credentials(args.admin_snowflake_credential)
+                connection = connect(admin)
+                account = admin["account"]
             try:
                 solver = provision_attempt(
                     connection,
                     args.database,
-                    account=admin["account"],
+                    account=account,
                 )
             finally:
                 connection.close()
@@ -5877,13 +5883,16 @@ def cmd_runtime_reset_snowflake(args) -> int:
     from elt_taskgen.runtime.snowflake import (
         SnowflakeRuntimeError,
         connect,
+        connect_profile,
         load_credentials,
         reset_database,
     )
 
     try:
-        credentials = load_credentials(args.snowflake_credential)
-        connection = connect(credentials)
+        if args.snowflake_profile is not None:
+            connection = connect_profile(args.snowflake_profile)
+        else:
+            connection = connect(load_credentials(args.snowflake_credential))
         try:
             reset_database(connection, args.database, owner_role=args.owner_role)
         finally:
@@ -5908,6 +5917,20 @@ def cmd_runtime_provision_databricks(args) -> int:
         with _runtime_secret_output(args.credential_out) as commit:
             admin = load_credentials(args.admin_databricks_credential)
             solver = load_credentials(args.solver_databricks_credential)
+            solver_client_id = solver.get("client_id")
+            solver_principal = args.solver_principal or solver_client_id
+            if solver_principal is None:
+                raise DatabricksRuntimeError(
+                    "--solver-principal is required for a Databricks access token"
+                )
+            if (
+                solver_client_id is not None
+                and solver_client_id.casefold() == admin.get("client_id", "").casefold()
+            ):
+                raise DatabricksRuntimeError(
+                    "Databricks administrator and solver OAuth credentials must "
+                    "use distinct principals"
+                )
             # A fresh target catalog does not exist yet, and an unprivileged
             # principal cannot select an existing target before its grants. Bind
             # identity through the SQL warehouse without selecting that target.
@@ -5918,7 +5941,7 @@ def cmd_runtime_provision_databricks(args) -> int:
             }
             solver_connection = connect(identity_credentials)
             try:
-                assert_current_principal(solver_connection, args.solver_principal)
+                assert_current_principal(solver_connection, solver_principal)
             finally:
                 solver_connection.close()
             connection = connect(admin)
@@ -5933,7 +5956,7 @@ def cmd_runtime_provision_databricks(args) -> int:
                             args.existing_dedicated_catalog
                         ),
                     ),
-                    solver_principal=args.solver_principal,
+                    solver_principal=solver_principal,
                     solver_credentials=solver,
                     attempt_dedicated_principal=(
                         args.attempt_dedicated_principal
@@ -8321,8 +8344,10 @@ def build_parser() -> argparse.ArgumentParser:
             "harness-admin credentials"
         ),
     )
-    rp.add_argument(
-        "--admin-snowflake-credential", required=True, type=Path
+    admin_auth = rp.add_mutually_exclusive_group(required=True)
+    admin_auth.add_argument("--admin-snowflake-credential", type=Path)
+    admin_auth.add_argument(
+        "--admin-snowflake-profile", help="name of a local Snowflake connection profile"
     )
     rp.add_argument("--database", required=True)
     rp.add_argument("--credential-out", required=True, type=Path)
@@ -8332,7 +8357,11 @@ def build_parser() -> argparse.ArgumentParser:
         "reset-snowflake",
         help="legacy/shared-principal database reset (prefer provision-snowflake)",
     )
-    rp.add_argument("--snowflake-credential", required=True, type=Path)
+    auth = rp.add_mutually_exclusive_group(required=True)
+    auth.add_argument("--snowflake-credential", type=Path)
+    auth.add_argument(
+        "--snowflake-profile", help="name of a local Snowflake connection profile"
+    )
     rp.add_argument("--database", required=True)
     rp.add_argument("--owner-role", default="AIRBYTE_ROLE")
     rp.set_defaults(func=cmd_runtime_reset_snowflake)
@@ -8349,7 +8378,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     rp.add_argument("--catalog", required=True)
     rp.add_argument("--schema", required=True)
-    rp.add_argument("--solver-principal", required=True)
+    rp.add_argument(
+        "--solver-principal",
+        help="expected session user (defaults to the solver OAuth client ID)",
+    )
     rp.add_argument(
         "--attempt-dedicated-principal",
         action="store_true",

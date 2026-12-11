@@ -211,6 +211,13 @@ def connect(credentials: Mapping[str, Any]):
         raise SnowflakeRuntimeError("could not connect to Snowflake") from None
 
 
+def connect_profile(name: str):
+    """Open a named connection from the local Snowflake connector configuration."""
+    if not name.strip():
+        raise SnowflakeRuntimeError("Snowflake connection profile name is empty")
+    return connect({"connection_name": name})
+
+
 def reset_database(connection, database: str, *, owner_role: str = "AIRBYTE_ROLE") -> None:
     """Create a per-attempt database owned by the Airbyte loading role.
 
