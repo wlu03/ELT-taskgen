@@ -23,6 +23,10 @@ Configure the following before running the preflight:
   `ELT_EVAL_SNOWFLAKE_NETWORK_POLICY` to the user-level policy for the approved
   runner and Airbyte egress. The inherited `PUBLIC` role must have no access to
   shared warehouses, compute pools, or application data.
+- Set `ELT_EVAL_SNOWFLAKE_PROFILE` to a named connector profile for the
+  benchmark administrator. To use the same local profile with the runtime
+  provisioner or reset command, pass `--admin-snowflake-profile` or
+  `--snowflake-profile` respectively.
 - Build `tools/elt_bench/SWE.Dockerfile` using digest-pinned `SWE_BASE_IMAGE`
   and `TERRAFORM_IMAGE` build arguments. The image installs SWE-ReX at build
   time and must support the host user's numeric UID and GID. Scan the built image
@@ -41,6 +45,22 @@ private development and grading paths with zero model calls.
 Review the agent canary before omitting `--canary-only` to release the rest of the
 roster. Set `ELT_BENCH_DIR` and `ELT_SWE_PYTHON` if the checkout and worker
 environment live outside the local layout.
+
+### Compare warehouse replay outputs
+
+Export the same mart from each backend using the same task inputs and compare
+them alongside the official stage grades. Pass a `--numeric-column` flag for
+each column whose data contract is numeric.
+
+```sh
+python tools/elt_bench/compare_replays.py duckdb.csv snowflake.csv databricks.csv redshift.csv \
+  --numeric-column train_id
+```
+
+The comparison ignores header casing and row or column order, preserves
+duplicate counts and text values, and compares declared numeric columns as
+exact decimals. The report includes missing and extra row counts without
+printing row values. An unequal replay exits with status 1.
 
 ### Docker Desktop development evaluation
 

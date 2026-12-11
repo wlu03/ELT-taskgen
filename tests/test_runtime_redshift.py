@@ -387,8 +387,18 @@ class RuntimeRedshiftTests(unittest.TestCase):
                 ],
             )
         )
+        execute = admin.value.execute
 
-        with self.assertRaises(RedshiftRuntimeError) as raised:
+        def execute_after_solver_close(statement: str) -> None:
+            if statement.startswith("DROP "):
+                self.assertTrue(solver.closed)
+                self.assertNotIn("DATABASE IF EXISTS", statement)
+            execute(statement)
+
+        with (
+            mock.patch.object(admin.value, "execute", execute_after_solver_close),
+            self.assertRaises(RedshiftRuntimeError) as raised,
+        ):
             provision_attempt(
                 admin,
                 "task_7",
@@ -401,14 +411,29 @@ class RuntimeRedshiftTests(unittest.TestCase):
 
         self.assertNotIn(secret, str(raised.exception))
         self.assertIsNone(raised.exception.__cause__)
-        self.assertIn(
-            'DROP DATABASE IF EXISTS "task_7_db"', admin.value.statements
-        )
+        self.assertNotIn("cleanup incomplete", str(raised.exception))
+        self.assertIn('DROP DATABASE "task_7_db"', admin.value.statements)
         self.assertIn(
             'DROP USER IF EXISTS "elt_c55424493ddc8f0e1920_user"',
             admin.value.statements,
         )
         self.assertTrue(solver.closed)
+        self.assertFalse(admin.autocommit)
+
+    def test_drop_failure_reports_incomplete_cleanup_without_driver_details(self) -> None:
+        admin = FakeConnection(FakeCursor(fail_on="DROP DATABASE", failure_secret="private"))
+        with self.assertRaisesRegex(RedshiftRuntimeError, "attempt cleanup incomplete") as raised:
+            provision_attempt(
+                admin,
+                "task_7",
+                credentials=base_credentials(),
+                database="task_7_db",
+                password="SafePass1!",
+                attempt_dedicated_deployment=True,
+                attempt_connector=mock.Mock(side_effect=RuntimeError("driver error")),
+            )
+        self.assertNotIn("private", str(raised.exception))
+        self.assertFalse(any(sql.startswith("DROP USER") for sql in admin.value.statements))
         self.assertFalse(admin.autocommit)
 
     def test_provision_requires_attempt_dedicated_deployment_assertion(self) -> None:

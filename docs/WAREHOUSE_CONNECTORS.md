@@ -282,7 +282,6 @@ elt-taskgen runtime provision-databricks \
   --solver-databricks-credential /private/databricks-solver.json \
   --catalog <fresh_attempt_catalog> \
   --schema <task_schema> \
-  --solver-principal <service-principal-id> \
   --attempt-dedicated-principal \
   --allow-create-catalog \
   --credential-out /private/databricks-attempt.json
@@ -297,9 +296,10 @@ reserved for this attempt. `--attempt-dedicated-principal` asserts that the
 principal and its group memberships are not reused by another attempt. The
 destination stages through Unity Catalog Volumes and writes final stream tables
 directly into the task schema. Before granting anything, the command connects
-with the solver credential (without selecting the not-yet-created target) and
-requires `session_user()` to equal `--solver-principal`; a
-credential/principal mismatch fails before administrator DDL.
+with the solver credential without selecting the target catalog. It verifies
+`session_user()` against the solver OAuth client ID by default. For a PAT,
+supply the expected session user with `--solver-principal`. Any mismatch fails
+before administrator DDL, as does reusing the administrator's OAuth client ID.
 
 The pinned Databricks 4.0.2 Airbyte destination contract does not expose a
 Volume name, path, or other Volume selector in candidate Terraform. Its public

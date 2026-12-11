@@ -19,6 +19,7 @@ from elt_taskgen.cli import (
     cmd_runtime_provision_databricks,
     cmd_runtime_provision_redshift,
     cmd_runtime_provision_snowflake,
+    cmd_runtime_reset_snowflake,
     cmd_runtime_resync_stage1,
 )
 from elt_taskgen.runtime.execution import (
@@ -551,12 +552,47 @@ class RuntimeCliTests(unittest.TestCase):
                 cmd_runtime_provision_snowflake(
                     SimpleNamespace(
                         admin_snowflake_credential=Path(directory) / "admin.json",
+                        admin_snowflake_profile=None,
                         credential_out=output,
                     )
                 )
             self.assertFalse(output.exists())
 
-    def test_databricks_cli_verifies_solver_identity_before_admin_ddl(self) -> None:
+    def test_snowflake_commands_accept_named_admin_connection(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            mock.patch("elt_taskgen.runtime.snowflake.connect") as connect,
+            mock.patch("elt_taskgen.runtime.snowflake.load_credentials") as load,
+            mock.patch("elt_taskgen.runtime.snowflake.provision_attempt") as provision,
+            mock.patch("elt_taskgen.runtime.snowflake.reset_database") as reset,
+            mock.patch("builtins.print"),
+        ):
+            connection = connect.return_value
+            connection.account = "organization-account"
+            provision.return_value = {"account": connection.account, "user": "attempt_user"}
+            output = Path(directory) / "solver.json"
+            parser = build_parser()
+            provision_args = parser.parse_args([
+                "runtime", "provision-snowflake", "--admin-snowflake-profile", "bench",
+                "--database", "task", "--credential-out", str(output),
+            ])
+            reset_args = parser.parse_args([
+                "runtime", "reset-snowflake", "--snowflake-profile", "bench",
+                "--database", "task",
+            ])
+
+            self.assertEqual(cmd_runtime_provision_snowflake(provision_args), 0)
+            self.assertEqual(cmd_runtime_reset_snowflake(reset_args), 0)
+            load.assert_not_called()
+            self.assertEqual(
+                connect.call_args_list, [mock.call({"connection_name": "bench"})] * 2
+            )
+            provision.assert_called_once_with(connection, "task", account="organization-account")
+            reset.assert_called_once_with(connection, "task", owner_role="AIRBYTE_ROLE")
+            self.assertEqual(connection.close.call_count, 2)
+            self.assertEqual(json.loads(output.read_text()), provision.return_value)
+
+    def test_databricks_cli_verifies_solver_oauth_identity_before_admin_ddl(self) -> None:
         class Connection:
             def __init__(self) -> None:
                 self.closed = False
@@ -570,7 +606,8 @@ class RuntimeCliTests(unittest.TestCase):
         solver = {
             "hostname": "workspace.cloud.databricks.com",
             "http_path": "/sql/1.0/warehouses/abc",
-            "access_token": "solver-token",
+            "client_id": "solver-id",
+            "secret": "solver-secret",
             "database": "attempt_catalog",
             "schema": "task",
         }
@@ -603,7 +640,7 @@ class RuntimeCliTests(unittest.TestCase):
                     solver_databricks_credential=Path(directory) / "solver.json",
                     catalog="attempt_catalog",
                     schema="task",
-                    solver_principal="solver-id",
+                    solver_principal=None,
                     attempt_dedicated_principal=True,
                     allow_create_catalog=True,
                     existing_dedicated_catalog=False,
@@ -621,7 +658,8 @@ class RuntimeCliTests(unittest.TestCase):
                         {
                             "hostname": "workspace.cloud.databricks.com",
                             "http_path": "/sql/1.0/warehouses/abc",
-                            "access_token": "solver-token",
+                            "client_id": "solver-id",
+                            "secret": "solver-secret",
                         }
                     ),
                     mock.call(admin),
@@ -630,6 +668,33 @@ class RuntimeCliTests(unittest.TestCase):
             self.assertEqual(json.loads(output.read_text()), scoped)
             self.assertTrue(solver_connection.closed)
             self.assertTrue(admin_connection.closed)
+
+    def test_databricks_cli_rejects_missing_or_shared_principal_before_connecting(self) -> None:
+        cases = (
+            ({"access_token": "solver-token"}, "required for a Databricks access token"),
+            ({"client_id": "ADMIN-ID", "secret": "solver-secret"}, "distinct principals"),
+        )
+        for solver, message in cases:
+            with (
+                self.subTest(message=message),
+                tempfile.TemporaryDirectory() as directory,
+                mock.patch(
+                    "elt_taskgen.runtime.databricks.load_credentials",
+                    side_effect=({"client_id": "admin-id"}, solver),
+                ),
+                mock.patch("elt_taskgen.runtime.databricks.connect") as connect,
+            ):
+                output = Path(directory) / "scoped.json"
+                args = SimpleNamespace(
+                    admin_databricks_credential=Path(directory) / "admin.json",
+                    solver_databricks_credential=Path(directory) / "solver.json",
+                    solver_principal=None,
+                    credential_out=output,
+                )
+                with self.assertRaisesRegex(ValueError, message):
+                    cmd_runtime_provision_databricks(args)
+                connect.assert_not_called()
+                self.assertFalse(output.exists())
 
     def test_runtime_prepare_refuses_work_dir_under_runs_or_release(self) -> None:
         """Threat row A22 (roadmap 0.F): `prepare` installs LIVE credentials

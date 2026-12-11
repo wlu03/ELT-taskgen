@@ -517,15 +517,22 @@ def provision_attempt(
         # Autocommit is required by Redshift for the privilege statements, so a
         # failure cannot be rolled back atomically. Remove only objects this call
         # proved it created; collisions were rejected before mutation.
+        if attempt_connection is not None:
+            try:
+                attempt_connection.close()
+            except Exception:
+                pass
+            attempt_connection = None
+        cleanup = ""
         if cursor is not None and user_created:
             try:
                 if database_created:
-                    cursor.execute(f"DROP DATABASE IF EXISTS {target_database}")
+                    cursor.execute(f"DROP DATABASE {target_database}")
                 cursor.execute(f"DROP USER IF EXISTS {user}")
             except Exception:
-                pass
+                cleanup = " (attempt cleanup incomplete)"
         raise RedshiftRuntimeError(
-            f"could not provision isolated Redshift database {database!r}"
+            f"could not provision isolated Redshift database {database!r}{cleanup}"
         ) from None
     finally:
         if attempt_connection is not None:
