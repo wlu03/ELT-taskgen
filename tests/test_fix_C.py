@@ -218,7 +218,7 @@ class TestVersionPins(unittest.TestCase):
 
         self.assertEqual(
             SEMANTIC_SCORER_VERSION,
-            "1.0.0",
+            "1.1.0",  # typed mart comparison, introduced in 47fd7dd
             "semantic scorer contract changed: bump deliberately and retain "
             "a backward reader for releases that record the previous version",
         )

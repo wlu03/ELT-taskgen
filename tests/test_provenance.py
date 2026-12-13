@@ -309,7 +309,10 @@ class ImplementationEquivalenceTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.workspace = Path(self.tmp.name)
         self.engine = Engine(self.workspace)
-        base = demo_fixture.demo_task()
+        # V1's fixed bytes include the demo's pre-fdf6e69 content hash.
+        from tests.legacy_demo import round_two_demo
+
+        base = round_two_demo()
         draft = base.model_copy(
             update={
                 "task_id": "dlt__implementation_equivalence_fixture",

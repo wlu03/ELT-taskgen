@@ -1805,10 +1805,15 @@ class TestTransformSurfaceAndCurrency(VariantBatteryCase):
         cols, rows = upstream_eval.parse_canonical_csv(stage2[P.STRESS.value][MART_NAME])
         moved = [dict(r) for r in rows]
         for r in moved:
-            if r.get("total_spend") not in (None, "0.0"):
-                r["total_spend"] = repr(float(r["total_spend"]) * 1.005)
+            # Format an equal decimal. A 0.5% price change is a different
+            # answer under the current typed reward.
+            if (amount := r.get("total_spend")) is not None:
+                r["total_spend"] = amount + ("0" if "." in amount else ".0")
         stage2[P.DEVELOPMENT.value] = {MART_NAME: rows_to_canonical_csv(moved, cols)}
         self.assertNotEqual(stage2[P.DEVELOPMENT.value][MART_NAME], stage2[P.STRESS.value][MART_NAME])
+        self.assertTrue(upstream_eval.compare_mart(
+            stage2[P.STRESS.value][MART_NAME], moved, self.task.marts[0]
+        ))
         gold = self.gold.model_copy(update={"stage2_csv": stage2})
         ws = self.fresh_workspace()
         # give development and stress the SAME census digest

@@ -56,7 +56,9 @@ class RowPTests(unittest.TestCase):
         )
         # The guard is applied by build_rollup itself: a library shape whose
         # claim the guard rejects cannot be built.
-        with mock.patch.object(mp, "wrong_window_mirror_problem", return_value="no mirror"):
+        with mock.patch(
+            "elt_taskgen.generation.shapes.rollup.wrong_window_mirror_problem", return_value="no mirror"
+        ):
             with self.assertRaisesRegex(ValueError, "unbacked attack claim"):
                 mp.latest_snapshot(EVIDENCE, mart="unbacked")
 

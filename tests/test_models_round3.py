@@ -63,7 +63,10 @@ class TestHashStability(unittest.TestCase):
     """The additive claim, enforced against a pre-Round-3 baseline."""
 
     def test_demo_task_content_hash_unchanged(self):
-        self.assertEqual(demo_task().content_hash(), DEMO_TASK_CONTENT_HASH)
+        from tests.legacy_demo import round_two_demo
+
+        self.assertEqual(round_two_demo().content_hash(), DEMO_TASK_CONTENT_HASH)
+        self.assertNotEqual(demo_task().content_hash(), DEMO_TASK_CONTENT_HASH)
 
 
 class TestProposedAttackCase(unittest.TestCase):

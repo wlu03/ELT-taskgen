@@ -1825,7 +1825,7 @@ class TestScoreReleaseUnit(VariantPipelineBase):
         self.assertEqual(score.strict_marts, {})
         self.assertEqual(score.strict_shadow_marts, {})
 
-    def test_strict_diagnostic_flags_tolerance_abuse_the_reward_forgives(self):
+    def test_typed_reward_and_strict_diagnostic_reject_legacy_tolerance_abuse(self):
         from elt_taskgen.semantic import score_semantic_text
 
         package = self._semantic_package()
@@ -1836,10 +1836,17 @@ class TestScoreReleaseUnit(VariantPipelineBase):
             strict_diagnostic=True,
         )
         score = result.populations[P.PRIMARY.value]
-        # The legacy comparator forgives the 0.5% inflation (1% tolerance) ...
-        self.assertEqual(score.mart_scores, {MART: True})
-        self.assertEqual(result.reward, 1.0)
-        # ... while the strict diagnostic names the drifted column.
+        # Only the separately requested upstream comparator allows this drift.
+        csv = package.gold.stage2_csv[P.PRIMARY.value][MART]
+        _, inflated = upstream_eval.parse_canonical_csv(csv)
+        for row in inflated:
+            if row["total_spend"] is not None:
+                row["total_spend"] = repr(float(row["total_spend"]) * 1.005)
+        mart = package.task.marts[0]
+        self.assertTrue(upstream_eval.compare_mart_upstream(csv, inflated, mart))
+        self.assertFalse(upstream_eval.compare_mart(csv, inflated, mart))
+        self.assertEqual(score.mart_scores, {MART: False})
+        self.assertEqual(result.reward, 0.0)
         diagnostic = score.strict_marts[MART]
         self.assertFalse(diagnostic.strict_match)
         self.assertEqual(diagnostic.mismatch_code, "values:total_spend")

@@ -187,10 +187,12 @@ class ViewTripwireTest(unittest.TestCase):
         transcribed the answer and dual-build agreement would have measured
         self-agreement."""
         task = demo_fixture.demo_task()
+        # The expanded solver_prompt is now internal. Exercise a public field
+        # that the implementer actually receives.
         leaked = task.model_copy(
-            update={"solver_prompt": "Approach:\n\n" + REQUALIFIED_REFERENCE}
+            update={"title": "Approach:\n\n" + REQUALIFIED_REFERENCE}
         )
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "DISGUISED copy"):
             independent.implementer_view(leaked)
 
     def test_calibration_solver_view_shares_the_same_barrier(self):
@@ -198,11 +200,12 @@ class ViewTripwireTest(unittest.TestCase):
 
         task = demo_fixture.demo_task()
         leaked = task.model_copy(
-            update={"solver_prompt": "Approach:\n\n" + REQUALIFIED_REFERENCE}
+            update={"title": "Approach:\n\n" + REQUALIFIED_REFERENCE}
         )
         for variant in TaskVariant:
-            with self.assertRaises(ValueError):
-                calibration.solver_view(leaked, variant)
+            listing = None if variant is TaskVariant.TRANSFORM else ("customers.csv",)
+            with self.subTest(variant=variant), self.assertRaisesRegex(ValueError, "DISGUISED copy"):
+                calibration.solver_view(leaked, variant, sources_listing=listing)
 
     def test_clean_task_still_builds_every_view(self):
         task = demo_fixture.demo_task()
