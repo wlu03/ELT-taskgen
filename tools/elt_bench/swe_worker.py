@@ -15,6 +15,40 @@ from urllib.request import ProxyHandler, Request, build_opener
 import yaml
 
 
+SCOPED_TASK = """Build and run an Airbyte to Snowflake pipeline with Terraform and dbt.
+Read /workspace/documentation/README.md, data_model.yaml and schemas/ for
+the task. Preserve the supplied inputs and elt/main.tf. Use the assigned
+sources, workspace, connector IDs and namespace in /workspace/config.yaml.
+Keep credentials out of messages and source files. Tool output masks secrets.
+
+Work in /workspace/elt. Configure the Airbyte provider and resources in
+Terraform. See documentation/airbyte_Provider.md, destination_snowflake.md
+and connection.md under /workspace. Read credentials from the installed
+config and use the assigned Snowflake key file. Include all configured
+streams with their names and sync modes. Initialize, validate, plan and
+apply Terraform. Keep the resources and elt/terraform.tfstate in place.
+
+Run python /workspace/sync_jobs.py trigger and check the returned jobs
+with python /workspace/sync_jobs.py status. See documentation/trigger_job.md.
+Confirm that every sync succeeded before running dbt.
+
+Derive the requested tables from the loaded data. Keep one dbt project
+and its profiles.yml under /workspace/elt. Run dbt from that project,
+verify the tables in the assigned namespace and leave your files in place.
+Finish with the submit tool after verifying the pipeline."""
+
+
+def configure_scoped_templates(templates):
+    """Keep the native SWE tool protocol and use only the installed sync workflow."""
+    _, marker, footer = templates["instance_template"].partition("(Open file:")
+    if not marker or "{{working_dir}}" not in footer:
+        raise ValueError("Unexpected SWE workspace template")
+    templates["system_template"] = (
+        "Your shell starts in /workspace. Use one tool call per response and wait for its result."
+    )
+    templates["instance_template"] = SCOPED_TASK + "\n\n" + marker + footer
+
+
 def swe_docker_args(network, workspace):
     uid, gid = os.getuid(), os.getgid()
     if not uid:
@@ -122,9 +156,7 @@ def run(spec):
     config_file = attempt / "swe.yaml"
     upstream.write_destination_config("snowflake", config_file)
     config = yaml.safe_load(config_file.read_text())
-    guidance = spec["airbyte_provider_guidance"]
-    templates = config["agent"]["templates"]
-    templates["instance_template"] += "\n\n" + guidance
+    configure_scoped_templates(config["agent"]["templates"])
     smoke = spec.get("smoke", False)
     model = "instant_empty_submit" if smoke else "claude-opus-4-7"
     config["agent"]["model"] = {

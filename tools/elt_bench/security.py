@@ -42,7 +42,11 @@ def qualification_digest(root):
         digest.update(module.name.encode())
         digest.update(sha256(module.read_bytes()).digest())
     bench = Path(os.environ.get("ELT_BENCH_DIR", REPO.parent / "ELT-Bench")) / "agents" / "SWE-agent"
-    for module in [bench / "run_elt.py", bench / "config" / "elt_fc.yaml", *sorted((bench / "sweagent").rglob("*.py"))]:
+    for module in [
+        bench / "run_elt.py", bench / "config" / "elt_fc.yaml",
+        *sorted((bench.parent / "common").glob("*.py")),
+        *sorted((bench / "sweagent").rglob("*.py")),
+    ]:
         digest.update(sha256(module.read_bytes()).digest())
     for record in read(readiness)["records"].values():
         root_path = Path(record["public"])
