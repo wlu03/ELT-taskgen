@@ -170,6 +170,7 @@ class EngineCase(unittest.TestCase):
         ok = lambda e, t: StageOutcome(VERDICT_PASS, StagePayload(detail="ok"))  # noqa: E731
         runners = {
             "contamination_pre": ok,
+            "realistic_data_gen": ok,
             "generate": ok,
             "reference": ok,
             "author": ok,

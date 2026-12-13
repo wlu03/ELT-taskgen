@@ -656,7 +656,7 @@ class TrialPhaseSplitTest(_CertifierFixture):
                     proposer=rp.RepairProposer(ScriptedProvider([spec_patch()]), max_attempts=2),
                     max_repair_rounds=2,
                 )
-                for upstream in ("contamination_pre", "generate", "reference"):
+                for upstream in ("contamination_pre", "realistic_data_gen", "generate", "reference"):
                     run_engine.set_stage_runner(upstream, self.author_ok)
                 with self.assertRaises(InfrastructureFailure) as halted:
                     run_engine.run(self.task_id, until="review")
@@ -731,7 +731,7 @@ class TrialPhaseSplitTest(_CertifierFixture):
                     proposer=rp.RepairProposer(ScriptedProvider([spec_patch()]), max_attempts=2),
                     max_repair_rounds=2,
                 )
-                for upstream in ("contamination_pre", "generate", "reference"):
+                for upstream in ("contamination_pre", "realistic_data_gen", "generate", "reference"):
                     run_engine.set_stage_runner(upstream, self.author_ok)
                 with self.assertRaises(InfrastructureFailure) as halted:
                     run_engine.run(self.task_id, until="review")
@@ -1741,7 +1741,7 @@ class BoundedProposerTest(_BoundedFixture):
             self.workspace("run"), review=review,
             proposer=rp.AgenticRepairProposer(provider), max_repair_rounds=2,
         )
-        for upstream in ("contamination_pre", "generate", "reference"):
+        for upstream in ("contamination_pre", "realistic_data_gen", "generate", "reference"):
             run_engine.set_stage_runner(upstream, self.author_ok)
         with self.assertRaises(InfrastructureFailure) as halted:
             run_engine.run(self.task_id, until="review")
@@ -1814,7 +1814,7 @@ class BoundedProposerTest(_BoundedFixture):
             self.workspace("run"), review=review,
             proposer=rp.AgenticRepairProposer(provider), max_repair_rounds=2,
         )
-        for upstream in ("contamination_pre", "generate", "reference"):
+        for upstream in ("contamination_pre", "realistic_data_gen", "generate", "reference"):
             run_engine.set_stage_runner(upstream, self.author_ok)
         with self.assertRaises(InfrastructureFailure) as halted:
             run_engine.run(self.task_id, until="review")
@@ -2317,7 +2317,7 @@ class BoundedProposerTest(_BoundedFixture):
                     self.workspace(f"run-{name}"), review=review,
                     proposer=rp.AgenticRepairProposer(provider2), max_repair_rounds=2,
                 )
-                for upstream in ("contamination_pre", "generate", "reference"):
+                for upstream in ("contamination_pre", "realistic_data_gen", "generate", "reference"):
                     run_engine.set_stage_runner(upstream, self.author_ok)
                 with self.assertRaises(InfrastructureFailure) as halted:
                     run_engine.run(self.task_id, until="review")
@@ -2392,7 +2392,7 @@ class BoundedProposerTest(_BoundedFixture):
         run_engine = self.make_engine(
             self.workspace("leak-run"), proposer=rp.AgenticRepairProposer(provider2), max_repair_rounds=2,
         )
-        for upstream in ("contamination_pre", "generate", "reference"):
+        for upstream in ("contamination_pre", "realistic_data_gen", "generate", "reference"):
             run_engine.set_stage_runner(upstream, self.author_ok)
         with mock.patch.object(rp, "failure_detail", return_value=leaky):
             with self.assertRaises(InfrastructureFailure) as halted:
@@ -2428,7 +2428,7 @@ class BoundedProposerTest(_BoundedFixture):
         run_engine = self.make_engine(
             self.workspace("blocked-run"), proposer=rp.AgenticRepairProposer(provider), max_repair_rounds=2,
         )
-        for upstream in ("contamination_pre", "generate", "reference"):
+        for upstream in ("contamination_pre", "realistic_data_gen", "generate", "reference"):
             run_engine.set_stage_runner(upstream, self.author_ok)
         task = run_engine.run(self.task_id, until="review")
         self.assertIsNot(task.status, TaskStatus.REJECTED)
@@ -2486,7 +2486,7 @@ class BoundedProposerTest(_BoundedFixture):
             proposer=rp.AgenticRepairProposer(provider),
             max_repair_rounds=2,
         )
-        for upstream in ("contamination_pre", "generate", "reference"):
+        for upstream in ("contamination_pre", "realistic_data_gen", "generate", "reference"):
             run_engine.set_stage_runner(upstream, self.author_ok)
         before_task = run_engine.load_task(self.task_id)
 
@@ -2784,7 +2784,7 @@ class BoundedProposerTest(_BoundedFixture):
         run_engine = self.make_engine(
             self.workspace("halt"), proposer=rp.AgenticRepairProposer(provider), max_repair_rounds=2,
         )
-        for upstream in ("contamination_pre", "generate", "reference"):
+        for upstream in ("contamination_pre", "realistic_data_gen", "generate", "reference"):
             run_engine.set_stage_runner(upstream, self.author_ok)
         with self.assertRaises(InfrastructureFailure) as halted:
             run_engine.run(self.task_id, until="review")
@@ -2864,7 +2864,7 @@ class BoundedProposerTest(_BoundedFixture):
                 proposer=cli_mod._make_repair_proposer(args, ScriptedProvider([spec_patch()])),
                 max_repair_rounds=2,
             )
-            for upstream in ("contamination_pre", "generate", "reference"):
+            for upstream in ("contamination_pre", "realistic_data_gen", "generate", "reference"):
                 engine.set_stage_runner(upstream, self.author_ok)
             task = engine.run(self.task_id, until="review")
             self.assertIn(SENTINEL, task.solver_prompt)
@@ -2963,7 +2963,7 @@ class OneShotCertifierLedgerTest(_CertifierFixture):
             proposer=rp.RepairProposer(ScriptedProvider([spec_patch()]), max_attempts=1),
             max_repair_rounds=2,
         )
-        for stage in ("contamination_pre", "generate", "reference", "attack", "gates", "gates_extract_load", "gates_transform"):
+        for stage in ("contamination_pre", "realistic_data_gen", "generate", "reference", "attack", "gates", "gates_extract_load", "gates_transform"):
             engine.set_stage_runner(stage, pass_runner(f"{stage} ok"))
         engine.set_stage_runner("calibrate", empirical)
         before_hash = engine.load_task(self.task_id).content_hash()
