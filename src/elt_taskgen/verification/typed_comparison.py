@@ -64,14 +64,23 @@ def vectors_match(gold, actual, column_type, *, exact=False,
             if str(g) != str(a):
                 return False
             continue
-        x, y = number(g), number(a)
+        # The same short ASCII integer cannot require Decimal rounding or
+        # exponent validation. Equal malformed inputs still have to fail.
+        if (
+            integral and type(g) is str and type(a) is str and g == a
+            and len(g) <= 19 and g.isascii() and g.isdigit()
+        ):
+            continue
+        x = number(g)
+        y = x if type(g) is str and type(a) is str and g == a else number(a)
         if x is None or y is None:
             return False
         if integral and (x != x.to_integral_value() or y != y.to_integral_value()):
             return False
+        if x == y:
+            continue
         if exact or integral:
-            if x != y:
-                return False
+            return False
         else:
             # Enough digits for every admitted DECIMAL(38,9), independent of
             # process-global Decimal context and caller-supplied float types.
@@ -89,22 +98,35 @@ def vectors_match(gold, actual, column_type, *, exact=False,
 
 def sort_rows(rows: list[Row], mart: MartSpec, columns: tuple[str, ...]) -> list[Row]:
     """Native identity ordering, with all output columns as stable tie-breakers."""
-    from elt_taskgen.verification.upstream_eval import _is_null
+    from elt_taskgen.verification.upstream_eval import _is_null, _total_order
+
     lower = {c.casefold(): c for c in columns}
     keys = [lower[k.casefold()] for k in mart.key_columns if k.casefold() in lower]
     ordered = keys + [c for c in columns if c not in keys]
-    contracts = {c: column_contract(mart, c) for c in ordered}
-    def row_key(row):
-        result = []
-        for name in ordered:
-            value = row.get(name)
-            kind, exact = contracts[name]
-            if _is_null(value):
-                result.append((1, 0, Decimal(0), ''))
-            elif kind in (ColumnType.INTEGER, ColumnType.BIGINT, ColumnType.DECIMAL, ColumnType.FLOAT) and (parsed := number(value)) is not None:
-                result.append((0, 0, parsed, ''))
-            else:
-                text = str(value)
-                result.append((0, 1, Decimal(0), text if exact else text.strip().lower()))
-        return tuple(result)
-    return sorted(rows, key=row_key)
+
+    def normalize(name, values):
+        kind, exact = column_contract(mart, name)
+        if kind in (ColumnType.INTEGER, ColumnType.BIGINT) and all(
+            type(v) is str and len(v) <= 19 and v.isascii() and v.isdigit() for v in values
+        ):
+            return list(map(int, values))
+        if kind in (ColumnType.INTEGER, ColumnType.BIGINT, ColumnType.DECIMAL, ColumnType.FLOAT):
+            numbers = list(map(number, values))
+            if None not in numbers:
+                return numbers
+            # Sort finite numbers before unparseable text, and nulls last.
+            return [
+                (0, n) if n is not None else
+                (2, "") if _is_null(v) else
+                (1, str(v) if exact else str(v).strip().lower())
+                for n, v in zip(numbers, values)
+            ]
+        texts = [
+            None if _is_null(v) else str(v) if exact else str(v).strip().lower()
+            for v in values
+        ]
+        if None not in texts:
+            return texts
+        return [(v is None, v) for v in texts]
+
+    return _total_order(rows, keys, ordered, normalize)
