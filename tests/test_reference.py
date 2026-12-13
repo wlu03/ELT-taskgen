@@ -722,7 +722,12 @@ class TestRunReference(CounterfactualWorkspaceTest):
                 "SELECT current_setting('enable_external_access')"
             ).fetchone()
             self.assertEqual(collation, "binary")
-            self.assertEqual(null_order, "NULLS_LAST")
+            # DuckDB 1.2 reports the value in lowercase.
+            self.assertEqual(null_order.upper(), "NULLS_LAST")
+            self.assertEqual(
+                con.execute("SELECT * FROM (VALUES (NULL), (1), (0)) t(x) ORDER BY x").fetchall(),
+                [(0,), (1,), (None,)],
+            )
             self.assertEqual(int(threads), 1)
             self.assertIn(str(external).lower(), ("false", "0"))
             with self.assertRaises(duckdb.Error):
