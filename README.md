@@ -4,6 +4,9 @@ Generate ELT tasks and datasets from five source pools.
 
 Source files -> adapters -> task definitions -> generated data.
 
+[Offline benchmarks](benchmarks/README.md) cover draft intake, generated source
+files, reference execution, and both reward comparators.
+
 Visit ELT related repos: 
 - [ELT-Eval](https://github.com/wlu03/ELT-Eval): Evaluating other data engineering benchmarks using ELT-Bench harnesses with Inkling models
 - [ELT-Environment](https://github.com/wlu03/ELT-Environment): Run ELT-Bench agents on Tinker, grade their submitted ELT pipelines with hidden replay, and train on multi-turn trajectories.
@@ -23,6 +26,13 @@ Change the data-root path if your source files are stored elsewhere. Keep an
 `ELT-Bench` checkout available for the source-overlap checks used during intake.
 The local generation steps below do not require model API credentials or a
 cloud warehouse.
+
+For a pip installation, `make install-pip` uses the same lockfile. To export
+just its dependency constraints, run
+
+```bash
+uv export --frozen --no-emit-project --no-hashes --format requirements-txt > constraints.txt
+```
 
 ## 2. Load the sources
 
@@ -88,7 +98,7 @@ Find the output under `$TASKGEN_WORKSPACE/tasks/<task_id>/`:
 These steps produce local task definitions and source data. The public
 `config.yaml` and `data_model.yaml` are produced during the later task export.
 
-## Generate a composite task
+## 4. Generate a composite task
 
 The semantic profile can discover a report by connecting transformations that
 accept each other's outputs. It can also select a fixed report. Each report
@@ -145,3 +155,33 @@ queries on shared counterfactual data in DuckDB. Admission requires each wrong
 query to change the final graded result. The output is a private task definition
 with witnesses and reference SQL. The ordinary pipeline makes its own automatic
 selection and uses the same admission checks.
+
+## 5. Verify a run
+
+Draft intake stops after registering the tasks. To see which of the pipeline
+stages (**15**) have run, inspect the workspace ledger. For a prepared task,
+choose the validation command that covers the workload being measured.
+
+```bash
+.venv/bin/elt-taskgen validate --help     # 13 shared-integrity gates
+.venv/bin/elt-taskgen validate-el --help  # 15 EL gates for extraction and loading
+.venv/bin/elt-taskgen validate-t --help   # 16 T gates for transformation
+```
+
+The [execution model](docs/EXECUTION_MODEL.md) uses a semantic proxy (DuckDB)
+plus real-runtime adapters. Offline timings cover only the paths listed in
+the [benchmark instructions](benchmarks/README.md). Revalidate stage evidence
+when changing the generator. The five historical schema 2.0 drives use
+`duckdb-census/1` and they are not the current corpus. Current code computes
+census version 2 and fails closed on their warehouse census records. Those
+drives do not establish fresh upstream-source provenance or
+Airbyte/warehouse/dbt runtime certification.
+
+Keep paid review separate from local replay. The per-task budget for most
+commands (default $5.00) differs from the pipeline's $7.00. For a live metrology
+campaign the [runbook](docs/plans/endtoend_runbook.md) estimates about $25
+with caching and recommends `--budget-per-task 60` for headroom. Record the
+review profile alongside results. The [bounded agent settings](docs/plans/bounded_agents_phase3.md)
+include `roles.population_adversary.session` with `measured_match_bit` off,
+`repair.certify.attack_enabled` off, and `repair.routes_bounded` set to
+specification, reference, and population.
