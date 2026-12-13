@@ -35,11 +35,14 @@ ProposalParam = Scalar | tuple[str, ...]
 
 # --- Canonical serialization + hashing helpers ---
 
+_CANONICAL_ENCODER = json.JSONEncoder(
+    sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+)
+
+
 def canonical_json(data: Any) -> str:
     """Return the compact, sorted, finite-JSON encoding used for hashes."""
-    return json.dumps(
-        data, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
-    )
+    return _CANONICAL_ENCODER.encode(data)
 
 
 def readable_json(data: Any) -> str:

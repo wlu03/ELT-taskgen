@@ -18,7 +18,7 @@ import hashlib
 from contextlib import nullcontext as _nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
-from typing import Any, Callable, Literal
+from typing import TYPE_CHECKING, Any, Callable, Literal
 from urllib.parse import urlsplit
 
 import yaml
@@ -60,6 +60,9 @@ from elt_taskgen.provenance import (
     sha256_file,
     sha256_tree,
 )
+
+if TYPE_CHECKING:
+    from elt_taskgen.adapters.schemapile import SchemaPileIndex
 
 
 FIVE_SOURCE_MANIFEST_SCHEMA_VERSION = "five-source-ingest-v1"
@@ -1686,11 +1689,10 @@ def _snapshot_artifact_once(
             )
         return snapshot
 
-    ordinal = len(snapshots)
-    parent = snapshot_root / f"{ordinal:06d}"
-    snapshot = parent / path.name
+    # A failed copy must not reserve the next candidate's directory.
     try:
-        parent.mkdir(mode=0o700)
+        parent = Path(tempfile.mkdtemp(dir=snapshot_root))
+        snapshot = parent / path.name
         if pin.digest_kind == "sha256-file":
             _copy_regular_snapshot(path, snapshot)
         elif pin.digest_kind == "sha256-tree-v1":
@@ -2115,16 +2117,76 @@ def _build_dlt_task(
     return dlt.to_task_ir(manifest, pool=entry.pool, selection=selection)
 
 
+class _DraftBatch:
+    """Private verified snapshots shared only while building one roster of drafts."""
+
+    def __init__(self, root: Path, entries: tuple[_SourceEntry, ...]):
+        self.root = root
+        self.entries = entries
+        self.verified: dict[Path, ArtifactPin] = {}
+        self.snapshots: dict[Path, tuple[ArtifactPin, Path]] = {}
+        self.adapters: dict[str, tuple[str, str, str]] = {}
+        self.inventories: dict[Path, str] = {}
+        self.synsql: dict[Path, dict[str, dict]] = {}
+        self.schemapile: dict[Path, dict[str, dict]] = {}
+        self.indexes: dict[Path, SchemaPileIndex] = {}
+        self.catalogs: dict[Path, SourceCatalog] = {}
+
+    def synsql_schema(self, path: Path, entry: SynSQLIngest) -> dict:
+        from elt_taskgen.adapters import synsql
+
+        if path not in self.synsql:
+            wanted = {e.selector for e in self.entries
+                      if isinstance(e, SynSQLIngest) and e.tables == entry.tables}
+            self.synsql[path] = synsql.load_tables(path, selected=wanted)
+        if entry.selector not in self.synsql[path]:
+            raise ValueError(f"db_id {entry.selector!r} not found in {path}")
+        return self.synsql[path][entry.selector]
+
+    def schemapile_record(self, path: Path, entry: SchemaPileIngest) -> dict:
+        from elt_taskgen.adapters import schemapile
+
+        if path not in self.schemapile:
+            wanted = {e.selector for e in self.entries
+                      if isinstance(e, SchemaPileIngest) and e.source == entry.source}
+            records = {}
+            try:
+                for key, record in schemapile.stream_records(path):
+                    if key in wanted:
+                        records[key] = record
+                        wanted.remove(key)
+                        if not wanted:
+                            break
+            except (OSError, ValueError):
+                # The single-selector reader stops at the first match. A bad
+                # later record must not reject an earlier, complete candidate.
+                if entry.selector in records:
+                    return records[entry.selector]
+                raise
+            self.schemapile[path] = records
+        if entry.selector not in self.schemapile[path]:
+            raise KeyError(f"SchemaPile record {entry.selector!r} not found in {path}")
+        return self.schemapile[path][entry.selector]
+
+
+class _DraftPaths(dict[str, Path]):
+    """An entry's role-to-snapshot mapping and its batch's schema readers."""
+
+    def __init__(self, batch: _DraftBatch):
+        super().__init__()
+        self.batch = batch
+
+
 def _build_synsql_task(
-    entry: SynSQLIngest, paths: dict[str, Path], catalog: SourceCatalog,
+    entry: SynSQLIngest, paths: _DraftPaths, catalog: SourceCatalog,
     *, difficulty_profile: str = "standard",
 ) -> TaskIR:
     from elt_taskgen.adapters import synsql
     from elt_taskgen.generation.difficulty_profiles import difficulty_profile as resolve_profile
 
     _catalog_row(catalog, entry)
-    task, _trusted_schema_atoms = synsql.to_task_ir_with_schema_atoms(
-        entry.selector, paths["tables"], pool=entry.pool,
+    task, _trusted_schema_atoms = synsql.task_from_schema(
+        paths.batch.synsql_schema(paths["tables"], entry), pool=entry.pool,
         **({"difficulty_profile": resolve_profile(difficulty_profile)} if difficulty_profile != "standard" else {}),
     )
     # Deliberately do not accept data.json in this production manifest.  It is
@@ -2133,16 +2195,19 @@ def _build_synsql_task(
 
 
 def _build_schemapile_task(
-    entry: SchemaPileIngest, paths: dict[str, Path], catalog: SourceCatalog,
+    entry: SchemaPileIngest, paths: _DraftPaths, catalog: SourceCatalog,
     *, difficulty_profile: str = "standard",
 ) -> TaskIR:
     from elt_taskgen.adapters import schemapile
     from elt_taskgen.generation.difficulty_profiles import difficulty_profile as resolve_profile
 
     _catalog_row(catalog, entry)
-    index = schemapile.load_index(paths["index"])
+    index_path = paths["index"]
+    if index_path not in paths.batch.indexes:
+        paths.batch.indexes[index_path] = schemapile.load_index(index_path)
+    index = paths.batch.indexes[index_path]
     indexed = index.record(entry.selector)
-    record = schemapile.find_record(paths["source"], entry.selector)
+    record = paths.batch.schemapile_record(paths["source"], entry)
 
     # Recompute policy and schema fields from the pinned record; the index is not authoritative.
     url, license_name = schemapile.assert_usable_license(record, entry.selector)
@@ -2283,15 +2348,17 @@ def wikidbs_node_inventory_sha256(root: Path) -> str:
                 f"WikiDBs part must be a non-symlink directory: {part}"
             )
         names: list[str] = []
-        for child in sorted(part.iterdir(), key=lambda item: item.name):
-            child_metadata = child.lstat()
-            if stat.S_ISLNK(child_metadata.st_mode):
-                raise FiveSourceIngestError(
-                    f"WikiDBs part contains a symbolic link: {child}"
-                )
-            if stat.S_ISDIR(child_metadata.st_mode):
-                names.append(child.name)
-        parts.append({"part": part_name, "directories": names})
+        # Directory entries carry file types on common filesystems. Avoid an
+        # extra lstat and Path allocation per database, preserving sort order.
+        with os.scandir(part) as children:
+            for child in children:
+                if child.is_symlink():
+                    raise FiveSourceIngestError(
+                        f"WikiDBs part contains a symbolic link: {child.path}"
+                    )
+                if child.is_dir(follow_symlinks=False):
+                    names.append(child.name)
+        parts.append({"part": part_name, "directories": sorted(names)})
     return sha256_hex(
         canonical_json(
             {"schema_version": "wikidbs-node-inventory-v1", "parts": parts}
@@ -2514,7 +2581,18 @@ def _scan_preflight(
         return tuple(checked)
 
 
-def _stored_tasks(workspace: Path) -> dict[str, TaskIR]:
+def _stored_tasks(
+    workspace: Path,
+    *,
+    needed: set[str] | None = None,
+    verified_extras: dict[str, bytes] | None = None,
+) -> dict[str, TaskIR]:
+    """Validate the entire workspace, materializing only requested IRs.
+
+    Singleton commits still inspect every path and read every byte under the
+    lock. An unrelated task that already passed schema and identity checks in
+    this run only needs parsing again if its contents change.
+    """
     tasks_root = workspace / "tasks"
     try:
         metadata = tasks_root.lstat()
@@ -2543,15 +2621,24 @@ def _stored_tasks(workspace: Path) -> dict[str, TaskIR]:
             raise FiveSourceIngestError(
                 f"task_ir.json must be a regular non-symlink file: {task_path}"
             )
+        extra = needed is not None and directory.name not in needed
         try:
-            task = task_from_json(task_path.read_text(encoding="utf-8"))
+            data = task_path.read_bytes()
+            if extra and verified_extras is not None:
+                digest = hashlib.sha256(data).digest()
+                if verified_extras.get(directory.name) == digest:
+                    continue
+            task = task_from_json(data.decode("utf-8"))
         except (OSError, UnicodeError, ValueError) as exc:
             raise FiveSourceIngestError(f"cannot read stored task {task_path}: {exc}") from exc
         if task.task_id != directory.name:
             raise FiveSourceIngestError(
                 f"task directory {directory.name!r} contains task {task.task_id!r}"
             )
-        result[task.task_id] = task
+        if not extra:
+            result[task.task_id] = task
+        elif verified_extras is not None:
+            verified_extras[task.task_id] = digest
     return result
 
 
@@ -2592,9 +2679,14 @@ def _assert_workspace_compatible(
     *,
     reingest: bool,
     allow_extras: bool = False,
+    verified_extras: dict[str, bytes] | None = None,
 ) -> None:
     expected = {item.task.task_id: item for item in prepared}
-    stored = _stored_tasks(workspace)
+    stored = _stored_tasks(
+        workspace,
+        needed=set(expected) if allow_extras else None,
+        verified_extras=verified_extras,
+    )
     extras = sorted(set(stored) - set(expected))
     if extras and not allow_extras:
         raise FiveSourceIngestError(
@@ -2602,9 +2694,6 @@ def _assert_workspace_compatible(
             f"roster: {extras}; use a fresh workspace"
         )
     for task_id, old in stored.items():
-        if task_id not in expected:
-        # Best-effort ingestion compares only the current singleton descriptor.
-            continue
         new = expected[task_id].task
         if (
             old.content_hash() == new.content_hash()
@@ -2979,13 +3068,14 @@ def _build_source_drafts(
     recipe_selection: RecipeSelection | None,
 ) -> tuple[PreparedSource, ...]:
     with tempfile.TemporaryDirectory(prefix="elt-taskgen-ingest-inputs-") as temporary:
+        batch = _DraftBatch(Path(temporary), manifest.ordered_entries())
         return _build_drafts_from_snapshots(
-            manifest, manifest_path, Path(temporary), difficulty_profile, recipe_selection
+            manifest, manifest_path, batch, difficulty_profile, recipe_selection
         )
 
 
 def _build_drafts_from_snapshots(
-    manifest: FiveSourceManifest, manifest_path: Path, snapshot_root: Path,
+    manifest: FiveSourceManifest, manifest_path: Path, batch: _DraftBatch,
     difficulty_profile: str, recipe_selection: RecipeSelection | None,
 ) -> tuple[PreparedSource, ...]:
     catalog_path = _resolve_path(
@@ -2994,35 +3084,33 @@ def _build_drafts_from_snapshots(
         catalog=None,
         expected_pool=None,
     )
-    prebuild_artifacts: dict[Path, ArtifactPin] = {}
     _verify_artifact_once(
         catalog_path,
         manifest.catalog,
         label="source catalog",
-        verified=prebuild_artifacts,
+        verified=batch.verified,
     )
-    snapshots: dict[Path, tuple[ArtifactPin, Path]] = {}
     catalog_snapshot = _snapshot_artifact_once(
         catalog_path,
         manifest.catalog,
         label="source catalog",
-        snapshot_root=snapshot_root,
-        snapshots=snapshots,
+        snapshot_root=batch.root,
+        snapshots=batch.snapshots,
     )
     try:
-        catalog = load_source_catalog(catalog_snapshot)
+        if catalog_snapshot not in batch.catalogs:
+            batch.catalogs[catalog_snapshot] = load_source_catalog(catalog_snapshot)
+        catalog = batch.catalogs[catalog_snapshot]
     except (OSError, ValueError) as exc:
         raise FiveSourceIngestError(f"cannot load pinned source catalog: {exc}") from exc
 
     built: list[PreparedSource] = []
     task_ids: set[str] = set()
-    prebuild_adapters: dict[str, tuple[str, str, str]] = {}
-    prebuild_wikidbs_inventories: dict[Path, str] = {}
     for entry in manifest.ordered_entries():
-        adapter_name = _verify_adapter_once(entry, prebuild_adapters)
+        adapter_name = _verify_adapter_once(entry, batch.adapters)
         row = _catalog_row(catalog, entry)
         resolved: list[tuple[str, Path, ArtifactPin]] = []
-        path_map: dict[str, Path] = {}
+        path_map = _DraftPaths(batch)
         original_path_map: dict[str, Path] = {}
         for role, artifact in _entry_artifacts(entry):
             path = _resolve_path(
@@ -3035,7 +3123,7 @@ def _build_drafts_from_snapshots(
                 path,
                 artifact,
                 label=f"{entry.pool}.{role}",
-                verified=prebuild_artifacts,
+                verified=batch.verified,
             )
             resolved.append((role, path, artifact))
             original_path_map[role] = path
@@ -3043,15 +3131,15 @@ def _build_drafts_from_snapshots(
                 path,
                 artifact,
                 label=f"{entry.pool}.{role}",
-                snapshot_root=snapshot_root,
-                snapshots=snapshots,
+                snapshot_root=batch.root,
+                snapshots=batch.snapshots,
             )
         if isinstance(entry, WikiDBsIngest):
             _verify_wikidbs_inventory(
                 entry,
                 database=original_path_map["database"],
                 root=row.root_path(),
-                verified=prebuild_wikidbs_inventories,
+                verified=batch.inventories,
             )
         try:
             options = (
@@ -3248,6 +3336,7 @@ def _check_prepared_sources(
     workspace: Path, reingest: bool, allow_workspace_extras: bool,
     equivalence_authorization: EquivalenceAuthorization | None = None,
     retain_task_local_fatals: bool = False,
+    verified_extras: dict[str, bytes] | None = None,
 ) -> tuple[PreparedSource, ...]:
     _recheck_source_inputs(manifest, manifest_path, prepared, phase="post-build")
     prepared = _scan_preflight(
@@ -3260,6 +3349,7 @@ def _check_prepared_sources(
         prepared,
         reingest=reingest,
         allow_extras=allow_workspace_extras,
+        verified_extras=verified_extras,
     )
     prepared = _assert_provenance_compatible(
         workspace,
@@ -3668,29 +3758,36 @@ def ingest_selected_sources(
     failures: dict[str, str] = {}
     resumed: dict[str, _StoredAssignment] = {}
     stored = _stored_tasks(target) if recipe_selection is not None else {}
-    for entry in entries:
-        origin = _origin_for_entry(entry)
-        sources = SelectedSourceEntries(**{
-            family.value: ((entry,) if family is origin else ()) for family in FIVE_ORIGINS
-        })
-        singleton = SelectedSourceIngestManifest(
-            expected_task_count=1, parent_manifest_sha256=selected.parent_manifest_sha256,
-            selection_seed=selected.selection_seed, generator=selected.generator,
-            catalog=selected.catalog, sources=sources,
-            source_allocation={family: int(family is origin) for family in FIVE_ORIGINS},
-        )
-        manifests[entry.expected_task_id] = singleton
-        try:
-            (draft,) = _build_source_drafts(singleton, source, difficulty_profile, recipe_selection)
-            if recipe_selection is not None and draft.task.task_id in stored:
-                previous = _reproduce_stored_assignment(
-                    target, draft, stored[draft.task.task_id], recipe_selection
+    # Candidate errors stay local. Only the draft phase shares immutable
+    # inputs. Post-build and under-lock checks must re-open the live sources.
+    with tempfile.TemporaryDirectory(prefix="elt-taskgen-ingest-inputs-") as temporary:
+        batch = _DraftBatch(Path(temporary), entries)
+        for entry in entries:
+            origin = _origin_for_entry(entry)
+            sources = SelectedSourceEntries(**{
+                family.value: ((entry,) if family is origin else ()) for family in FIVE_ORIGINS
+            })
+            singleton = SelectedSourceIngestManifest(
+                expected_task_count=1, parent_manifest_sha256=selected.parent_manifest_sha256,
+                selection_seed=selected.selection_seed, generator=selected.generator,
+                catalog=selected.catalog, sources=sources,
+                source_allocation={family: int(family is origin) for family in FIVE_ORIGINS},
+            )
+            manifests[entry.expected_task_id] = singleton
+            try:
+                (draft,) = _build_drafts_from_snapshots(
+                    singleton, source, batch, difficulty_profile, recipe_selection
                 )
-                if previous is not None:
-                    resumed[draft.task.task_id] = previous
-            drafts.append(draft)
-        except (OSError, ValueError) as exc:
-            failures[entry.expected_task_id] = f"{type(exc).__name__}: {exc}"
+                if recipe_selection is not None and draft.task.task_id in stored:
+                    previous = _reproduce_stored_assignment(
+                        target, draft, stored[draft.task.task_id], recipe_selection
+                    )
+                    if previous is not None:
+                        resumed[draft.task.task_id] = previous
+                drafts.append(draft)
+            except (OSError, ValueError) as exc:
+                failures[entry.expected_task_id] = f"{type(exc).__name__}: {exc}"
+    del batch
 
     prepared = tuple(drafts)
     if recipe_selection is not None:
@@ -3704,6 +3801,7 @@ def ingest_selected_sources(
 
     created: list[TaskIR] = []
     outcomes: list[CandidateIngestOutcome] = []
+    verified_extras: dict[str, bytes] = {}
     for entry in entries:
         origin = _origin_for_entry(entry)
         singleton = manifests[entry.expected_task_id]
@@ -3719,10 +3817,12 @@ def ingest_selected_sources(
             checked = _check_prepared_sources(
                 singleton, (prepared_by_id[entry.expected_task_id],), manifest_path=source,
                 workspace=target, reingest=reingest, allow_workspace_extras=True,
+                verified_extras=verified_extras,
             )
             one = _register_prepared_sources(
                 singleton, checked, source=source, target=target, reingest=reingest,
                 dry_run=dry_run, allow_workspace_extras=True,
+                verified_extras=verified_extras,
             )
         except (FiveSourceIngestError, OSError, ValueError) as exc:
             outcomes.append(
@@ -3902,6 +4002,7 @@ def _register_prepared_sources(
     manifest: FiveSourceManifest, prepared: tuple[PreparedSource, ...], *, source: Path,
     target: Path, reingest: bool, dry_run: bool, allow_workspace_extras: bool,
     equivalence_authorization: EquivalenceAuthorization | None = None,
+    verified_extras: dict[str, bytes] | None = None,
 ) -> FiveSourceIngestResult:
     receipt = _receipt(manifest, prepared)
     if dry_run:
@@ -3931,6 +4032,7 @@ def _register_prepared_sources(
                 prepared,
                 reingest=reingest,
                 allow_extras=allow_workspace_extras,
+                verified_extras=verified_extras,
             )
             live_prepared = _assert_provenance_compatible(
                 target,

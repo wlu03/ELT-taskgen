@@ -23,6 +23,7 @@ import tempfile
 import re
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from elt_taskgen import cli
 from elt_taskgen.adapters import dbt as dbt_adapter
@@ -1460,6 +1461,27 @@ class SynSQLAdapterTest(unittest.TestCase):
         self.assertEqual([r.db_id for r in records], ["retail_orders", "other_db"])
         self.assertEqual(records[0].sql_complexity, "moderate")
         self.assertEqual(records[0].question_style, "colloquial")
+
+    def test_selected_schemas_stream_across_boundaries_and_keep_last_occurrence(self):
+        expected = {"db_id": "é", "ddl": "文,}\\\"" * 1024}
+        entries = [{"db_id": "é"}, {"db_id": "another"}, expected]
+        text = " \n\t " * 5 + json.dumps(entries, ensure_ascii=False)
+        self.tables_path.write_text(text, encoding="utf-8")
+        with mock.patch.object(synsql_adapter, "_CHUNK", 3), mock.patch.object(
+            Path, "read_text", side_effect=AssertionError("materialized the entire array")
+        ):
+            result = synsql_adapter.load_tables(self.tables_path, selected={"é"})
+        self.assertEqual(result, {"é": expected})
+        for data in (expected, {"entry": expected}):
+            self.tables_path.write_text(json.dumps(data), encoding="utf-8")
+            self.assertEqual(synsql_adapter.load_tables(self.tables_path), result)
+
+    def test_selected_schemas_still_validate_unrequested_entries_and_eof(self):
+        for tail in ("", ",]", ",{}]", ",null]", " {}]", ",{", "] garbage", "][{}]"):
+            with self.subTest(tail=tail), mock.patch.object(synsql_adapter, "_CHUNK", 2):
+                self.tables_path.write_text('[{"db_id":"ok"}' + tail, encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    synsql_adapter.load_tables(self.tables_path, selected={"ok"})
 
     def test_iter_records_handles_jsonl(self) -> None:
         path = Path(self.tmp.name) / "data.jsonl"
