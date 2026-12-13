@@ -8,23 +8,40 @@ library so it can run in source-service containers.
 from __future__ import annotations
 
 import argparse
+import gzip
+import hashlib
 import json
 import mimetypes
 import posixpath
+import re
+import socketserver
 import ssl
+import stat
 import urllib.parse
+from bisect import bisect_right
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
+from functools import cache, lru_cache
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Literal, Mapping
-
+from typing import Any, Literal
 
 BackendMode = Literal["rest", "files", "both"]
 
 
 class SourceFixtureError(ValueError):
     """A serving manifest or rendered source fixture is malformed."""
+
+
+class SourceHTTPServer(ThreadingHTTPServer):
+    """Bind the fixture listener without looking up the machine's DNS name."""
+
+    def server_bind(self) -> None:
+        # HTTPServer normally calls getfqdn() for CGI. These handlers only
+        # serve static fixtures, including on isolated Docker networks.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 @dataclass(frozen=True)
@@ -97,33 +114,254 @@ def load_routes(
     return routes
 
 
-def read_rest_records(directory: Path) -> list[dict[str, Any]]:
-    """Concatenate the page files named by ``index.json`` in exact order."""
-    index_path = Path(directory) / "index.json"
+# The ordinary taskgen format is a list of {"data": [...]} page files. For
+# large benchmark streams, stage the exact HTTP responses once. The same
+# file serves gzip and identity clients, including arbitrary subranges.
+_PACKED = "json-array-gzip-v1"
+
+
+def _encode(rows: list[dict]) -> bytes:
+    return (json.dumps(rows, separators=(",", ":"), sort_keys=True, default=str) + "\n").encode()
+
+
+def write_rest_pages(directory: Path, batches: Iterable[tuple[int, bytes]]) -> None:
+    """Index (row count, compact JSON array with newline) pages as gzip members."""
+    directory.mkdir(parents=True, exist_ok=True)
+    pages = []
+    total = 0
+    for count, body in batches:
+        if type(count) is not int or count < 0:
+            raise SourceFixtureError("expected a non-negative REST row count")
+        if not count:
+            continue
+        if not body.startswith(b"[{") or not body.endswith(b"}]\n"):
+            raise SourceFixtureError("expected a non-empty REST array of records")
+        payload = gzip.compress(body, compresslevel=1, mtime=0)
+        name = f"page_{len(pages) + 1:04d}.json.gz"
+        (directory / name).write_bytes(payload)
+        pages.append(
+            {
+                "file": name,
+                "rows": count,
+                "size": len(body),
+                "sha256": hashlib.sha256(payload).hexdigest(),
+            }
+        )
+        total += count
+    index = {"format": _PACKED, "row_count": total, "pages": pages, "sha256": _pages_hash(pages)}
+    (directory / "index.json").write_text(json.dumps(index), encoding="utf-8")
+
+
+def _pages_hash(pages: list[dict]) -> str:
+    return hashlib.sha256(
+        json.dumps(pages, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def _load_records(path: Path, data: bytes | None = None) -> list[dict]:
+    try:
+        if data is None:
+            page = json.loads(path.read_text(encoding="utf-8"))
+            records = page.get("data") if isinstance(page, dict) else None
+        else:
+            records = json.loads(data)
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise SourceFixtureError(f"invalid REST page: {path}") from exc
+    if not isinstance(records, list) or any(not isinstance(row, dict) for row in records):
+        raise SourceFixtureError(f"{path}: expected a data object list")
+    return records
+
+
+@dataclass(frozen=True)
+class _Page:
+    path: Path
+    start: int
+    stop: int
+    size: int
+    digest: str | None = None
+
+    def body(self, *, compressed: bool = False) -> bytes:
+        if self.digest is None:
+            return _encode(_load_records(self.path))
+        payload = self.path.read_bytes()
+        if hashlib.sha256(payload).hexdigest() != self.digest:
+            raise SourceFixtureError(f"corrupt REST page: {self.path}")
+        if compressed:
+            return payload
+        body = gzip.decompress(payload)
+        if len(body) != self.size:
+            raise SourceFixtureError(f"unexpected REST page size: {self.path}")
+        return body
+
+    def records(self) -> list[dict]:
+        rows = _load_records(self.path, self.body() if self.digest else None)
+        if len(rows) != self.stop - self.start:
+            raise SourceFixtureError(f"unexpected row count: {self.path}")
+        return rows
+
+
+def validate_packed_index(index: Any) -> list[dict]:
+    """Validate the shared wire metadata before cache extraction or serving."""
+    if not isinstance(index, dict) or index.get("format") != _PACKED:
+        raise SourceFixtureError("unknown packed REST format")
+    pages = index.get("pages")
+    if not isinstance(pages, list):
+        raise SourceFixtureError("expected a packed REST pages list")
+    total = 0
+    for number, entry in enumerate(pages, start=1):
+        if not isinstance(entry, dict) or not isinstance(entry.get("file"), str):
+            raise SourceFixtureError("expected a packed page")
+        if entry["file"] != f"page_{number:04d}.json.gz":
+            raise SourceFixtureError("packed page escapes its assigned path")
+        count, size, digest = entry.get("rows"), entry.get("size"), entry.get("sha256")
+        if (
+            type(count) is not int
+            or count < 1
+            or type(size) is not int
+            or size < 5
+            or not isinstance(digest, str)
+            or not re.fullmatch("[0-9a-f]{64}", digest)
+        ):
+            raise SourceFixtureError("invalid packed page metadata")
+        total += count
+    if index.get("sha256") != _pages_hash(pages):
+        raise SourceFixtureError("corrupt packed page metadata")
+    expected = index.get("row_count")
+    if type(expected) is not int or expected != total:
+        raise SourceFixtureError(f"row_count is {expected!r}, rendered pages contain {total}")
+    return pages
+
+
+def _index(directory: Path, *, collect: list[dict] | None = None) -> list[_Page]:
+    """Validate an immutable stream once. Retain only offsets and file metadata."""
+    directory = directory.resolve()
+    index_path = _within(directory, directory / "index.json")
     try:
         index = json.loads(index_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise SourceFixtureError(f"invalid REST index: {index_path}") from exc
     pages = index.get("pages") if isinstance(index, dict) else None
-    if not isinstance(pages, list) or any(not isinstance(name, str) for name in pages):
-        raise SourceFixtureError(f"{index_path}: expected a pages string list")
-    rows: list[dict[str, Any]] = []
-    for name in pages:
-        page_path = _within(Path(directory), Path(directory) / name)
-        try:
-            page = json.loads(page_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            raise SourceFixtureError(f"invalid REST page: {page_path}") from exc
-        records = page.get("data") if isinstance(page, dict) else None
-        if not isinstance(records, list) or any(not isinstance(row, dict) for row in records):
-            raise SourceFixtureError(f"{page_path}: expected a data object list")
-        rows.extend(records)
-    expected = index.get("row_count") if isinstance(index, dict) else None
-    if not isinstance(expected, int) or expected != len(rows):
+    if not isinstance(pages, list):
+        raise SourceFixtureError(f"{index_path}: expected a pages list")
+    result = []
+    total = 0
+    packed = index.get("format") == _PACKED
+    if packed:
+        validate_packed_index(index)
+    for entry in pages:
+        if packed:
+            # Only regular, direct children may be served from a packed index.
+            path = directory / entry["file"]
+            count, size, digest = entry["rows"], entry["size"], entry["sha256"]
+            try:
+                mode = path.lstat().st_mode
+            except OSError as exc:
+                raise SourceFixtureError(f"{index_path}: missing packed page {path}") from exc
+            if not stat.S_ISREG(mode):
+                raise SourceFixtureError(f"{index_path}: invalid packed page {path}")
+        else:
+            if not isinstance(entry, str):
+                raise SourceFixtureError(f"{index_path}: expected a pages string list")
+            path = _within(directory, directory / entry)
+            rows = _load_records(path)
+            count, size, digest = len(rows), len(_encode(rows)) if collect is None else 0, None
+        if count:
+            page = _Page(path, total, total + count, size, digest)
+            if collect is not None:
+                collect.extend(page.records() if digest else rows)
+            result.append(page)
+            total += count
+    expected = index.get("row_count")
+    if type(expected) is not int or expected != total:
         raise SourceFixtureError(
-            f"{index_path}: row_count is {expected!r}, rendered pages contain {len(rows)}"
+            f"{index_path}: row_count is {expected!r}, rendered pages contain {total}"
         )
+    return result
+
+
+def read_rest_records(directory: Path) -> list[dict[str, Any]]:
+    """Concatenate the page files named by index.json in exact order."""
+    rows = []
+    _index(Path(directory), collect=rows)
     return rows
+
+
+def _rest_response(
+    pages: list[_Page], offset: int, limit: int, *, gzip_ok: bool, head: bool = False,
+    window: Callable[[_Page, int, int], bytes] | None = None,
+) -> tuple[int, bool, Iterable[bytes]]:
+    """Serve aligned pages directly. Only partial boundary pages need slicing."""
+    end = min(offset + limit, pages[-1].stop if pages else 0)
+    if offset >= end:
+        return 3, False, (b"[]\n",)
+    first = bisect_right(pages, offset, key=lambda page: page.stop)
+    last = bisect_right(pages, end - 1, key=lambda page: page.stop)
+    page = pages[first]
+    if offset == page.start and end == page.stop:
+        compressed = gzip_ok and page.digest is not None
+        if head:
+            return page.path.stat().st_size if compressed else page.size, compressed, ()
+        payload = page.body(compressed=compressed)
+        return len(payload), compressed, (payload,)
+
+    # Compute Content-Length without buffering an unbounded GET. Each fragment
+    # contributes its array interior, minus the opening "[" and closing "]\n".
+    parts: list[bytes | _Page] = []
+    size = 3 + last - first
+    for page in pages[first : last + 1]:
+        if offset <= page.start and end >= page.stop:
+            parts.append(page)
+            size += page.size - 3
+        else:
+            lo, hi = max(0, offset - page.start), end - page.start
+            partial = window(page, lo, hi) if window else _encode(page.records()[lo:hi])
+            parts.append(partial)
+            size += len(partial) - 3
+
+    def chunks():
+        yield b"["
+        for i, part in enumerate(parts):
+            if i:
+                yield b","
+            data = part if isinstance(part, bytes) else part.body()
+            yield data[1:-2]
+        yield b"]\n"
+
+    # Small windows can be compressed without buffering interior pages. Keep
+    # large scans streamed and bounded regardless of the requested limit.
+    if gzip_ok and 1024 <= size <= 2 << 20 and all(isinstance(p, bytes) for p in parts):
+        packed = gzip.compress(b"".join(chunks()), compresslevel=1, mtime=0)
+        if len(packed) < size:
+            return len(packed), True, () if head else (packed,)
+    return size, False, chunks()
+
+
+def _accepts_gzip(header: str) -> bool:
+    for item in header.lower().split(","):
+        coding, _, params = item.strip().partition(";")
+        if coding.strip() == "gzip":
+            if not params:
+                return True
+            key, _, value = params.partition("=")
+            try:
+                return key.strip() == "q" and 0 < float(value) <= 1
+            except ValueError:
+                return False
+    return False
+
+
+def _byte_range(header: str, size: int) -> tuple[int, int] | None:
+    """Single byte range as [start, stop). Ignore malformed and multipart requests."""
+    match = re.fullmatch(r"bytes=([0-9]{0,20})-([0-9]{0,20})", header.strip(), re.IGNORECASE)
+    if not match or not any(match.groups()):
+        return None
+    first, last = match.groups()
+    if not first:
+        return max(0, size - int(last)), size
+    start = int(first)
+    if last and int(last) < start:
+        return None
+    return start, min(size, int(last) + 1) if last else size
 
 
 def _nonnegative_int(query: Mapping[str, list[str]], key: str, default: int) -> int:
@@ -143,8 +381,38 @@ def make_handler(routes: Mapping[str, Route]) -> type[BaseHTTPRequestHandler]:
     """Build a request handler bound to an immutable route mapping."""
     route_map = dict(routes)
 
+    # Scoped to this handler and population. The container mounts /data read-only.
+    @cache
+    def rest_index(directory):
+        pages = _index(directory)
+        tag = None
+        if pages and pages[0].digest:
+            content = "".join(page.digest for page in pages)
+            tag = hashlib.sha256(content.encode()).hexdigest()
+        return pages, tag
+
+    @lru_cache(maxsize=1)
+    def partial_rows(page, identity):
+        # A small-page client may issue a hundred queries against one member.
+        # Store only compact, immutable row encodings for the last such page.
+        encode = json.JSONEncoder(separators=(",", ":"), sort_keys=True, default=str).encode
+        return tuple(encode(row).encode() for row in page.records())
+
+    def window(page: _Page, start: int, stop: int) -> bytes:
+        if page.digest and page.size <= 2 << 20 and page.stop - page.start <= 10_000:
+            info = page.path.lstat()
+            if not stat.S_ISREG(info.st_mode):
+                raise SourceFixtureError(f"invalid REST page: {page.path}")
+            identity = (info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+            rows = partial_rows(page, identity)
+            return b"[" + b",".join(rows[start:stop]) + b"]\n"
+        return _encode(page.records()[start:stop])
+
     class Handler(BaseHTTPRequestHandler):
         server_version = "ELTTaskgenSource/1"
+        protocol_version = "HTTP/1.1"
+        disable_nagle_algorithm = True
+        timeout = 30
 
         def log_message(self, format: str, *args: object) -> None:  # noqa: A002
             # Avoid noisy request logs in solver traces. The HTTP status remains
@@ -167,38 +435,89 @@ def make_handler(routes: Mapping[str, Route]) -> type[BaseHTTPRequestHandler]:
             if route is None:
                 self.send_error(HTTPStatus.NOT_FOUND)
                 return
+            if route.backend == "files":
+                self._serve_file(route.artifact, include_body)
+                return
             try:
-                if route.backend == "rest":
-                    query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
-                    offset = _nonnegative_int(query, "offset", 0)
-                    rows = read_rest_records(route.artifact)
-                    limit = _nonnegative_int(
-                        query, "limit", max(0, len(rows) - offset)
-                    )
-                    payload = (
-                        json.dumps(
-                            rows[offset : offset + limit],
-                            separators=(",", ":"),
-                            sort_keys=True,
-                        )
-                        + "\n"
-                    ).encode("utf-8")
-                    content_type = "application/json"
-                else:
-                    payload = route.artifact.read_bytes()
-                    content_type = (
-                        mimetypes.guess_type(route.artifact.name)[0]
-                        or "application/octet-stream"
-                    )
-            except SourceFixtureError as exc:
+                query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+                offset = _nonnegative_int(query, "offset", 0)
+                pages, tag = rest_index(route.artifact)
+                total = pages[-1].stop if pages else 0
+                limit = _nonnegative_int(query, "limit", total)
+                if tag:
+                    tag = f'W/"{tag}-{min(total, offset)}-{min(total, limit)}"'
+                    if self._not_modified(tag, vary=True):
+                        return
+                size, compressed, chunks = _rest_response(
+                    pages,
+                    offset,
+                    limit,
+                    gzip_ok=_accepts_gzip(self.headers.get("Accept-Encoding", "")),
+                    head=not include_body,
+                    window=window,
+                )
+            except (OSError, SourceFixtureError) as exc:
                 self.send_error(HTTPStatus.INTERNAL_SERVER_ERROR, str(exc))
                 return
             self.send_response(HTTPStatus.OK)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Vary", "Accept-Encoding")
+            if tag:
+                self.send_header("ETag", tag)
+            if compressed:
+                self.send_header("Content-Encoding", "gzip")
+            self.send_header("Content-Length", str(size))
             self.end_headers()
             if include_body:
-                self.wfile.write(payload)
+                try:
+                    for chunk in chunks:
+                        self.wfile.write(chunk)
+                except (OSError, SourceFixtureError):
+                    # A late read error must truncate the response. Never
+                    # append a second status line or reuse this connection.
+                    self.close_connection = True
+
+        def _not_modified(self, tag: str, *, vary: bool = False) -> bool:
+            validators = self.headers.get("If-None-Match", "").split(",")
+            if not any(value.strip().removeprefix("W/") in ("*", tag[2:]) for value in validators):
+                return False
+            self.send_response(HTTPStatus.NOT_MODIFIED)
+            self.send_header("ETag", tag)
+            if vary:
+                self.send_header("Vary", "Accept-Encoding")
+            self.end_headers()
+            return True
+
+        def _serve_file(self, path: Path, include_body: bool) -> None:
+            stat = path.stat()
+            size = stat.st_size
+            tag = f'W/"{stat.st_ino:x}-{stat.st_mtime_ns:x}-{stat.st_ctime_ns:x}-{size:x}"'
+            if self._not_modified(tag):
+                return
+            # If-Range requires a strong validator. Fall back to the full file.
+            span = None
+            if include_body and "If-Range" not in self.headers:
+                span = _byte_range(self.headers.get("Range", ""), size)
+            start, stop = span or (0, size)
+            if span and start >= stop:
+                self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            self.send_response(HTTPStatus.PARTIAL_CONTENT if span else HTTPStatus.OK)
+            if span:
+                self.send_header("Content-Range", f"bytes {start}-{stop - 1}/{size}")
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("ETag", tag)
+            self.send_header(
+                "Content-Type", mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+            )
+            self.send_header("Content-Length", str(stop - start))
+            self.end_headers()
+            if include_body and size:
+                with path.open("rb") as stream:
+                    self.connection.sendfile(stream, offset=start, count=stop - start)
 
         def do_GET(self) -> None:  # noqa: N802
             self._send(include_body=True)
@@ -221,7 +540,7 @@ def serve(
 ) -> None:
     """Serve the rendered population, over TLS when a certificate is supplied."""
     routes = load_routes(manifest_path, rendered_root, mode=mode)
-    server = ThreadingHTTPServer((host, int(port)), make_handler(routes))
+    server = SourceHTTPServer((host, int(port)), make_handler(routes))
     if certfile is not None or keyfile is not None:
         if certfile is None or keyfile is None:
             raise ValueError("TLS needs both a certificate and a private key")
