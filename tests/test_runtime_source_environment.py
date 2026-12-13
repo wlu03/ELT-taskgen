@@ -4,12 +4,14 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import yaml
 
 from elt_taskgen.runtime.process import CommandResult, ProcessFailure
 from elt_taskgen.runtime.source_environment import (
     SourceEnvironmentError,
+    mongo_import_documents,
     prepare_source_environment,
     wait_for_airbyte_control_plane,
 )
@@ -297,6 +299,48 @@ class RuntimeSourceEnvironmentTests(unittest.TestCase):
         self.assertEqual(
             sum(name.startswith(".mongo-import-") for name in stdin_names), 1
         )
+
+    def test_single_part_upload_uses_original_file_and_rejects_external_part(self):
+        release, task_id = _release(self.root)
+        original = next(release.rglob("s3/clicks/part-00000.jsonl"))
+        next(release.rglob("s3/clicks/part-00001.jsonl")).unlink()
+        environment = prepare_source_environment(
+            release, task_id, "primary", self.root / "environment"
+        )
+        runner = FakeRunner()
+        environment.seed(runner)
+        upload = next(path for args, _, path in runner.calls if "s3://demo-task-bucket/clicks.jsonl" in args)
+        self.assertTrue(upload.samefile(original))
+        self.assertFalse(any(environment.environment_dir.glob(".s3-upload-*")))
+        escaped = original.with_name("part-extra.jsonl")
+        escaped.symlink_to(self.root / "outside.jsonl")
+        (self.root / "outside.jsonl").write_text("{}")
+        with self.assertRaisesRegex(SourceEnvironmentError, "invalid S3 part"):
+            environment.seed(FakeRunner())
+
+    def test_streaming_mongo_import_keeps_sparse_all_null_fields_and_cleans_up(self):
+        text = (
+            '{"sparse":null,"z":null,"keep":null}\r\n\r\n'
+            '{"sparse":false,"z":0,"label":"café"}\n'
+            '{"keep":null,"label":null}\n'
+        )
+        expected = '{"keep":null}\n{"label":"café","sparse":false,"z":0}\n{"keep":null}\n'
+        self.assertEqual(mongo_import_documents(text), expected)
+        release, task_id = _release(self.root)
+        logs = next(release.rglob("mongodb/logs.jsonl"))
+        logs.write_text(text)
+        environment = prepare_source_environment(
+            release, task_id, "primary", self.root / "environment"
+        )
+        with patch.object(Path, "read_text", side_effect=AssertionError("materialized entire input")):
+            with environment._mongo_input(logs) as documents:
+                self.assertEqual(documents.read_bytes(), expected.encode())
+                self.assertEqual(documents.stat().st_mode & 0o777, 0o600)
+        self.assertFalse(documents.exists())
+        logs.write_text('{"truncated":')
+        with self.assertRaises(json.JSONDecodeError), environment._mongo_input(logs):
+            self.fail("invalid JSONL reached mongoimport")
+        self.assertFalse(any(environment.environment_dir.glob(".mongo-import-*")))
 
     def test_seed_inserts_mongo_documents_without_null_fields(self) -> None:
         release, task_id = _release(self.root)
