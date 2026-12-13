@@ -444,7 +444,7 @@ def _with_prose(task: TaskIR, *, variant: int, omit: frozenset[int] = frozenset(
     prose = build_prose(task, omit_op_indices=omit, variant=variant)
     if notes:
         prose = prose + "\n\n" + notes
-    return _metrology()._with_prose(task, prose)
+    return _metrology()._with_prose(task, prose, omit=omit)
 
 
 def _reworded_counterfactual(task: TaskIR, conditions: tuple[str, ...]) -> TaskIR:
