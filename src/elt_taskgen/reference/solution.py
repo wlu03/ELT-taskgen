@@ -10,7 +10,11 @@ import datetime
 import decimal
 import json
 import math
+import re
+from collections.abc import Callable, Iterable, Iterator
+from functools import lru_cache
 from graphlib import CycleError, TopologicalSorter
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -86,15 +90,30 @@ def duckdb_type(column_type: ColumnType) -> str:
     return _DUCKDB_TYPES[column_type]
 
 
-def create_table(con: duckdb.DuckDBPyConnection, table: TableSpec) -> None:
-    """CREATE the canonical DuckDB table for a TableSpec (names/types from IR)."""
+def _column_ddl(name: str, kind: ColumnType, nullable: bool) -> str:
+    return (
+        f"{quote_sql_identifier(name, force=True)} {duckdb_type(kind)}"
+        + ("" if nullable else " NOT NULL")
+    )
+
+
+_cached_column_ddl = lru_cache(maxsize=256)(_column_ddl)
+
+
+def _table_ddl(table: TableSpec) -> str:
     cols = ", ".join(
-        f'{quote_sql_identifier(c.name, force=True)} {duckdb_type(c.type)}'
-        + ("" if c.nullable else " NOT NULL")
+        _cached_column_ddl(c.name, c.type, c.nullable)
+        if type(c.name) is str and len(c.name) <= 256
+        else _column_ddl(c.name, c.type, c.nullable)
         for c in table.columns
     )
     relation = quote_sql_identifier(table.name, force=True)
-    con.execute(f"CREATE TABLE {relation} ({cols})")
+    return f"CREATE TABLE {relation} ({cols})"
+
+
+def create_table(con: duckdb.DuckDBPyConnection, table: TableSpec) -> None:
+    """CREATE the canonical DuckDB table for a TableSpec (names/types from IR)."""
+    con.execute(_table_ddl(table))
 
 
 def coerce_value(raw: Any, col: ColumnSpec, *, table: str) -> Scalar:
@@ -177,34 +196,82 @@ def _sql_literal(value: Scalar) -> str:
     return "'" + text.replace("'", "''") + "'"
 
 
-#: Rows per multi-row INSERT. Bounded for parser sanity; no semantic effect.
-_INSERT_BATCH_ROWS = 500
+# Bound the live input and parser working set, even for a million-row table.
+_INSERT_BATCH_ROWS = 4096
+_COLUMN_ENCODER = json.JSONEncoder(ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+
+
+def _column_values(batch: list[dict[str, Any]], col: ColumnSpec, table: str) -> list[Scalar]:
+    """Skip per-cell conversion only for values coerce_value would return unchanged."""
+    name = col.name
+    values = [row.get(name) for row in batch]
+    if col.type is ColumnType.TEXT:
+        if all(v is None or type(v) is str for v in values):
+            return values
+    elif col.type in (ColumnType.DATE, ColumnType.TIMESTAMP, ColumnType.JSON):
+        if all(v is None or (type(v) is str and v != "") for v in values):
+            return values
+    elif col.type in (ColumnType.INTEGER, ColumnType.BIGINT):
+        if all(v is None or type(v) is int for v in values):
+            return values
+    elif col.type in (ColumnType.FLOAT, ColumnType.DECIMAL):
+        if all(v is None or type(v) is float for v in values):
+            return values
+    elif col.type is ColumnType.BOOLEAN:
+        if all(v is None or type(v) is bool for v in values):
+            return values
+    return [coerce_value(v, col, table=table) for v in values]
 
 
 def _insert_rows(
-    con: duckdb.DuckDBPyConnection, table: TableSpec, rows: list[dict[str, Any]]
+    con: duckdb.DuckDBPyConnection,
+    table: TableSpec,
+    rows: Iterable[dict[str, Any]],
+    *,
+    decimal_text: Callable[[Any, ColumnSpec, str], str | None] | None = None,
 ) -> int:
-    """Insert schema columns in coerced literal batches."""
-    if not rows:
-        return 0
-    quoted = ", ".join(
-        quote_sql_identifier(c.name, force=True) for c in table.columns
-    )
+    """Insert typed vectors without per-cell SQL parsing or importing pandas.
+
+    Each vector is a compact JSON list, escaped as one SQL literal. DuckDB
+    decodes the list with an explicit target type. Preserve the original
+    literal path for tiny batches and IEEE special values (binding a Python
+    list containing NaN would silently turn that cell into SQL NULL). A
+    strict caller can pass validated decimal strings straight to the typed
+    DECIMAL target without a JSON-number or Python-float round trip.
+    """
+    quoted = ", ".join(quote_sql_identifier(c.name, force=True) for c in table.columns)
     relation = quote_sql_identifier(table.name, force=True)
-    prefix = f"INSERT INTO {relation} ({quoted}) VALUES "
+    prefix = f"INSERT INTO {relation} ({quoted}) "
+    types = [
+        "VARCHAR" if decimal_text is not None and col.type is ColumnType.DECIMAL
+        else duckdb_type(col.type)
+        for col in table.columns
+    ]
     inserted = 0
-    for start in range(0, len(rows), _INSERT_BATCH_ROWS):
-        batch = rows[start:start + _INSERT_BATCH_ROWS]
-        values = ", ".join(
-            "("
-            + ", ".join(
-                _sql_literal(coerce_value(row.get(c.name), c, table=table.name))
-                for c in table.columns
+    iterator = iter(rows)
+    while batch := list(islice(iterator, _INSERT_BATCH_ROWS)):
+        columns = [
+            [decimal_text(row.get(col.name), col, table.name) for row in batch]
+            if decimal_text is not None and col.type is ColumnType.DECIMAL
+            else _column_values(batch, col, table.name)
+            for col in table.columns
+        ]
+        if len(batch) < 8 or any(
+            v is not None and not math.isfinite(v)
+            for dtype, values in zip(types, columns)
+            if dtype == "DOUBLE"
+            for v in values
+        ):
+            literals = ", ".join(
+                "(" + ", ".join(map(_sql_literal, row)) + ")" for row in zip(*columns)
             )
-            + ")"
-            for row in batch
-        )
-        con.execute(prefix + values)
+            con.execute(prefix + "VALUES " + literals)
+        else:
+            vectors = []
+            for dtype, values in zip(types, columns):
+                literal = _sql_literal(_COLUMN_ENCODER.encode(values))
+                vectors.append(f"unnest({literal}::JSON::{dtype}[])")
+            con.execute(prefix + "SELECT " + ", ".join(vectors))
         inserted += len(batch)
     return inserted
 
@@ -240,17 +307,22 @@ def find_rendered_artifact(task: TaskIR, rendered_dir: Path, table: str) -> Path
 
 
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
+    return list(_iter_jsonl(path))
+
+
+def _iter_jsonl(path: Path) -> Iterator[dict[str, Any]]:
+    decode = json.JSONDecoder().raw_decode
     with path.open("r", encoding="utf-8") as fh:
         for lineno, line in enumerate(fh, 1):
             line = line.strip()
             if not line:
                 continue
-            obj = json.loads(line)
+            obj, end = decode(line)
+            if end != len(line):
+                raise json.JSONDecodeError("Extra data", line, end)
             if not isinstance(obj, dict):
                 raise ValueError(f"{path}:{lineno}: jsonl line is not an object")
-            rows.append(obj)
-    return rows
+            yield obj
 
 
 _PAGE_ROW_KEYS = ("data", "results", "items", "records", "rows")
@@ -277,9 +349,14 @@ def _rows_from_page(payload: Any, source: Path) -> list[dict[str, Any]]:
 
 
 def _read_rest(path: Path) -> list[dict[str, Any]]:
+    return list(_iter_rest(path))
+
+
+def _iter_rest(path: Path) -> Iterator[dict[str, Any]]:
     """Paginated REST fixture dir (page_0001.json ... + index.json) or one file."""
     if path.is_file():
-        return _rows_from_page(json.loads(path.read_text(encoding="utf-8")), path)
+        yield from _rows_from_page(json.loads(path.read_text(encoding="utf-8")), path)
+        return
     index_path = path / "index.json"
     if index_path.exists():
         index = json.loads(index_path.read_text(encoding="utf-8"))
@@ -291,7 +368,6 @@ def _read_rest(path: Path) -> list[dict[str, Any]]:
         page_paths = sorted(path.glob("page_*.json"))
     if not page_paths and not index_path.exists():
         raise FileNotFoundError(f"{path}: REST fixture dir has no index.json or page_*.json")
-    rows: list[dict[str, Any]] = []
     root = path.resolve()
     for page_path in page_paths:
         resolved = page_path.resolve()
@@ -303,22 +379,23 @@ def _read_rest(path: Path) -> list[dict[str, Any]]:
             )
         if not page_path.exists():
             raise FileNotFoundError(f"{page_path}: page listed in index.json is missing")
-        rows.extend(
-            _rows_from_page(
-                json.loads(resolved.read_text(encoding="utf-8")), resolved
-            )
+        yield from _rows_from_page(
+            json.loads(resolved.read_text(encoding="utf-8")), resolved
         )
-    return rows
 
 
 def _read_s3(path: Path) -> list[dict[str, Any]]:
+    return list(_iter_s3(path))
+
+
+def _iter_s3(path: Path) -> Iterator[dict[str, Any]]:
     """S3 jsonl layout: one .jsonl file, or a prefix dir of .jsonl objects."""
     if path.is_file():
-        return _read_jsonl(path)
+        yield from _iter_jsonl(path)
+        return
     parts = sorted(path.rglob("*.jsonl"))
     if not parts:
         raise FileNotFoundError(f"{path}: S3 layout contains no .jsonl objects")
-    rows: list[dict[str, Any]] = []
     root = path.resolve()
     for part in parts:
         resolved = part.resolve()
@@ -326,17 +403,18 @@ def _read_s3(path: Path) -> list[dict[str, Any]]:
             resolved != root and root not in resolved.parents
         ):
             raise ValueError(f"{part}: S3 object escapes its fixture prefix")
-        rows.extend(_read_jsonl(resolved))
-    return rows
+        yield from _iter_jsonl(resolved)
 
 
 def _read_csv(path: Path) -> list[dict[str, Any]]:
+    return list(_iter_csv(path))
+
+
+def _iter_csv(path: Path) -> Iterator[dict[str, Any]]:
     """Read a FILES CSV, interpreting every empty field as null."""
     with path.open("r", encoding="utf-8", newline="") as fh:
-        return [
-            {k: (None if v == "" else v) for k, v in row.items()}
-            for row in csv.DictReader(fh)
-        ]
+        for row in csv.DictReader(fh):
+            yield {k: (None if v == "" else v) for k, v in row.items()}
 
 
 #: Statement types skipped in postgres load SQL; anything else not an INSERT aborts.
@@ -350,11 +428,61 @@ _SKIPPABLE_STATEMENTS = tuple(
 )
 
 
+# Only the generator's literal subset common to PostgreSQL and DuckDB.
+# Exclude backslashes, control delimiters, expressions, comments and casts.
+# Possessive quantifiers keep a failed match linear for long quoted strings.
+_PG_VALUE = r"(?:NULL|TRUE|FALSE|-?[0-9]++(?:\.[0-9]++)?(?:e[+-]?[0-9]++)?|'(?:[^'\\\r\n\x00]++|'')*+')"
+
+
+@lru_cache(maxsize=32)
+def _postgres_row_pattern(width: int) -> re.Pattern[str]:
+    return re.compile(rf"\({_PG_VALUE}(?:, {_PG_VALUE}){{{width - 1}}}\)[,;]\n")
+
+
+def _rendered_inserts(table: TableSpec, text: str) -> list[tuple[int, int]] | None:
+    """Recognize a whole generated file before running any part of it.
+
+    Return only spans of complete literal INSERTs. The table, column order,
+    arity, DDL and boundaries must match the renderer exactly. An unrecognized
+    byte sends the entire input through the general PostgreSQL parser.
+    """
+    from elt_taskgen.generation.source_data import _POSTGRES_INSERT_BATCH, postgres_load_header
+
+    preamble, insert = postgres_load_header(table)
+    if not text.startswith(preamble) or not table.columns:
+        return None
+    row = _postgres_row_pattern(len(table.columns))
+    pos = len(preamble)
+    spans = []
+    while pos < len(text):
+        if not text.startswith(insert, pos):
+            return None
+        start = pos
+        pos += len(insert)
+        for _ in range(_POSTGRES_INSERT_BATCH):
+            match = row.match(text, pos)
+            if match is None:
+                return None
+            pos = match.end()
+            if text[pos - 2] == ";":
+                spans.append((start, pos))
+                break
+        else:
+            return None
+    return spans
+
+
 def _load_postgres_sql(
     con: duckdb.DuckDBPyConnection, table: TableSpec, path: Path
 ) -> int:
     """Execute translated INSERTs; reject non-transaction, non-CREATE statements."""
     text = path.read_text(encoding="utf-8")
+    spans = _rendered_inserts(table, text)
+    if spans is not None:
+        for start, end in spans:
+            con.execute(text[start:end])
+        return len(spans)
+
     inserted = 0
     for statement in parse(text, read="postgres"):
         if statement is None:
@@ -383,13 +511,13 @@ def _ingest_table(
     if backend is Backend.POSTGRES:
         _load_postgres_sql(con, table, artifact)
     elif backend is Backend.MONGODB:
-        _insert_rows(con, table, _read_jsonl(artifact))
+        _insert_rows(con, table, _iter_jsonl(artifact))
     elif backend is Backend.REST:
-        _insert_rows(con, table, _read_rest(artifact))
+        _insert_rows(con, table, _iter_rest(artifact))
     elif backend is Backend.S3:
-        _insert_rows(con, table, _read_s3(artifact))
+        _insert_rows(con, table, _iter_s3(artifact))
     elif backend is Backend.FILES:
-        _insert_rows(con, table, _read_csv(artifact))
+        _insert_rows(con, table, _iter_csv(artifact))
     else:  # pragma: no cover
         raise ValueError(f"unknown backend {backend!r}")
 
@@ -735,21 +863,45 @@ def _compile_plan(
     return sql, []
 
 
-def _duckdb_dry_run_problem(task: TaskIR, mart: MartSpec, sql: str) -> str:
-    """Return an empty string if sandboxed DuckDB binds the SQL, else the error."""
+def _bind_empty_schema(ddl: tuple[str, ...], sql: str) -> str:
     from elt_taskgen.reference.duckdb_sandbox import sandboxed_memory_connection
 
-    con = sandboxed_memory_connection()
+    con = sandboxed_memory_connection(threads=1)
     try:
-        for table in task.tables:
-            create_table(con, table)
-        con.execute(f"EXPLAIN {sql}")
-    except duckdb.Error as exc:
-        detail = " ".join(str(exc).split())
-        return f"mart {mart.name!r}: compiled SQL rejected by DuckDB: {detail}"
+        for statement in ddl:
+            con.execute(statement)
+        try:
+            con.execute(f"EXPLAIN {sql}")
+        except duckdb.BinderException as exc:
+            # A failed column/type lookup is deterministic on the same empty
+            # schema. Return only small diagnostics, never an exception object.
+            detail = " ".join(str(exc).split())
+            if not detail or len(detail) > 4096:
+                raise
+            return detail
+        return ""
     finally:
         con.close()
-    return ""
+
+
+# Validation and compilation bind identical SQL against identical empty DDL.
+# Connection, setup, interruption and resource errors propagate uncached.
+_cached_binding = lru_cache(maxsize=32)(_bind_empty_schema)
+
+
+def _duckdb_dry_run_problem(task: TaskIR, mart: MartSpec, sql: str) -> str:
+    """Return an empty string if sandboxed DuckDB binds the SQL, else the error."""
+    ddl = tuple(_table_ddl(table) for table in task.tables)
+    try:
+        if len(sql) + sum(map(len, ddl)) <= 65536:
+            detail = _cached_binding(ddl, sql)
+        else:
+            detail = _bind_empty_schema(ddl, sql)
+        if not detail:
+            return ""
+    except duckdb.Error as exc:
+        detail = " ".join(str(exc).split())
+    return f"mart {mart.name!r}: compiled SQL rejected by DuckDB: {detail}"
 
 
 def plan_compilation_problems(

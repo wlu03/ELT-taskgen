@@ -755,7 +755,7 @@ class PlantedCorpusTest(PlantedCorpusCase):
 
         def run(name: str, proposer) -> tuple[list[tuple], list[tuple], str]:
             engine = self.make_engine(self.workspace(name), review=case.review, proposer=proposer, max_repair_rounds=2)
-            for upstream in ("contamination_pre", "generate", "reference"):
+            for upstream in ("contamination_pre", "realistic_data_gen", "generate", "reference"):
                 engine.set_stage_runner(upstream, self.author_ok)
             task = engine.run(self.task_id, until="review")
             self.assertIsNot(task.status, TaskStatus.REJECTED)

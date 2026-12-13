@@ -11,7 +11,8 @@ from __future__ import annotations
 import csv
 import io
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from itertools import pairwise
 from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict
@@ -125,6 +126,44 @@ def _column_is_numeric(values: list[object]) -> bool:
 
 # Total-order sorting (port of sort_by_keys / _sort_series_key)
 
+def _total_order(
+    rows: list[Row],
+    keys: list[str],
+    columns: list[str],
+    normalize: Callable[[str, list], list],
+) -> list[Row]:
+    """Stable column sorts, using the caller's exact normalization rules.
+
+    Most normalized keys are unique. Only compute tie-breakers if at least
+    one key repeats. On that path, retain just one extra column at a time
+    instead of a nested sort tuple for every cell in the table.
+    """
+    if len(rows) < 2:
+        return list(rows)
+    indices = list(range(len(rows)))
+    vectors = [normalize(c, [row.get(c) for row in rows]) for c in keys]
+    for vector in reversed(vectors):
+        indices.sort(key=vector.__getitem__)
+    if len(keys) < len(columns):
+        if not vectors:
+            tied = True
+        elif len(vectors) == 1:
+            key = vectors[0]
+            tied = any(key[a] == key[b] for a, b in pairwise(indices))
+        else:
+            tied = any(all(v[a] == v[b] for v in vectors) for a, b in pairwise(indices))
+        if tied:
+            # Sort least significant to most significant. Equal rows retain
+            # their original order, even when normalized values collide.
+            for c in reversed(columns[len(keys):]):
+                extra = normalize(c, [row.get(c) for row in rows])
+                indices.sort(key=extra.__getitem__)
+                del extra
+            for vector in reversed(vectors):
+                indices.sort(key=vector.__getitem__)
+    return [rows[i] for i in indices]
+
+
 def sort_rows(
     rows: list[Row], key_columns: tuple[str, ...], all_columns: tuple[str, ...]
 ) -> list[Row]:
@@ -142,22 +181,18 @@ def sort_rows(
             resolved.append(actual)
     ordered = resolved + [c for c in all_columns if c not in resolved]
 
-    numeric_col = {c: _column_is_numeric([r.get(c) for r in rows]) for c in ordered}
+    def normalize(_name, values):
+        numeric = list(map(_numeric_value, values))
+        if None not in numeric:
+            return numeric
+        if all(n is not None or _is_null(v) for n, v in zip(numeric, values)):
+            return [(n is None, n) for n in numeric]
+        return [
+            (True, "") if _is_null(v) else (False, (cell_text(v) or "").strip().lower())
+            for v in values
+        ]
 
-    def row_key(row: Row) -> tuple:
-        parts: list[tuple[int, float, str]] = []
-        for c in ordered:
-            v = row.get(c)
-            if _is_null(v):
-                parts.append((1, 0.0, ""))
-            elif numeric_col[c]:
-                num = _numeric_value(v)
-                parts.append((0, num if num is not None else 0.0, ""))
-            else:
-                parts.append((0, 0.0, (cell_text(v) or "").strip().lower()))
-        return tuple(parts)
-
-    return sorted(rows, key=row_key)
+    return _total_order(rows, resolved, ordered, normalize)
 
 
 # Canonical CSV serialization / parsing
@@ -181,12 +216,12 @@ def parse_canonical_csv(text: str) -> tuple[tuple[str, ...], list[Row]]:
     ValueError on a ragged row — malformed gold is missing evidence.
     """
     reader = csv.reader(io.StringIO(text))
-    raw = list(reader)
-    if not raw:
+    first = next(reader, None)
+    if first is None:
         return (), []
-    header = tuple(raw[0])
+    header = tuple(first)
     rows: list[Row] = []
-    for i, line in enumerate(raw[1:], start=2):
+    for i, line in enumerate(reader, start=2):
         if len(line) != len(header):
             raise ValueError(
                 f"CSV row {i}: {len(line)} fields, header has {len(header)}"
@@ -235,6 +270,8 @@ def _vectors_match(gold: list[object], actual: list[object]) -> bool:
     single-sided null is always a mismatch."""
     if len(gold) != len(actual):
         return False
+    if gold == actual and all(v is None or type(v) is str for v in gold):
+        return True
     if _column_is_numeric(gold) and _column_is_numeric(actual):
         for g, a in zip(gold, actual):
             g_null, a_null = _is_null(g), _is_null(a)
@@ -315,9 +352,12 @@ def _compare_mart(gold_csv, actual_rows, mart, *, actual_columns, typed):
         col_set = set(actual_cols)
         if any(set(r.keys()) != col_set for r in actual_rows):
             return False  # ragged submission
-        actual_txt: list[Row] = [
-            {c: cell_text(r.get(c)) for c in actual_cols} for r in actual_rows
-        ]
+        # Both comparators already treat the same NA strings as null. Retain
+        # incoming text rows directly, which is common for CSV submissions.
+        if all(v is None or type(v) is str for r in actual_rows for v in r.values()):
+            actual_txt = actual_rows
+        else:
+            actual_txt = [{c: cell_text(r.get(c)) for c in actual_cols} for r in actual_rows]
     else:
         # DB-API callers can preserve the empty result's schema from
         # cursor.description.  Legacy in-memory callers have no such metadata,

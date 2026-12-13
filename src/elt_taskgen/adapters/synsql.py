@@ -184,57 +184,68 @@ class SynSQLRecord(BaseModel):
 # Streaming ingestion
 
 _CHUNK = 1 << 16
+_SPACE = re.compile(r"[ \t\n\r]*")
 
 
 def _iter_json_array(path: Path) -> Iterator[dict]:
-    """Stream objects out of a (possibly huge) top-level JSON array."""
+    """Stream an array of objects, including validation of separators and EOF."""
     decoder = json.JSONDecoder()
     with Path(path).open(encoding="utf-8") as fh:
         buf = ""
-        started = False
-        while True:
-            stripped = buf.lstrip()
-            if not started:
-                if not stripped:
-                    chunk = fh.read(_CHUNK)
-                    if not chunk:
-                        raise ValueError(f"{path}: empty file, expected JSON array")
-                    buf += chunk
-                    continue
-                if stripped[0] != "[":
-                    raise ValueError(f"{path}: expected top-level JSON array")
-                buf = stripped[1:]
-                started = True
-                continue
-            stripped = buf.lstrip().lstrip(",").lstrip()
-            if stripped.startswith("]"):
-                return
-            if not stripped:
-                chunk = fh.read(_CHUNK)
-                if not chunk:
-                    raise ValueError(f"{path}: truncated JSON array")
-                buf = stripped + chunk
-                continue
-            try:
-                obj, end = decoder.raw_decode(stripped)
-            except json.JSONDecodeError:
-                chunk = fh.read(_CHUNK)
-                if not chunk:
-                    raise ValueError(f"{path}: truncated JSON array") from None
-                buf = stripped + chunk
-                continue
-            if not isinstance(obj, dict):
-                raise ValueError(f"{path}: array element is not an object")
+        pos = 0
+
+        def token() -> str:
+            nonlocal buf, pos
+            while True:
+                pos = _SPACE.match(buf, pos).end()
+                if pos < len(buf):
+                    return buf[pos]
+                buf, pos = fh.read(_CHUNK), 0
+                if not buf:
+                    return ""
+
+        if token() != "[":
+            raise ValueError(f"{path}: expected top-level JSON array")
+        pos += 1
+        first = True
+        while token() != "]":
+            if not first:
+                if token() != ",":
+                    raise ValueError(f"{path}: expected ',' or ']' in JSON array")
+                pos += 1
+            if token() != "{":
+                raise ValueError(f"{path}: expected a JSON object")
+            while True:
+                try:
+                    obj, pos = decoder.raw_decode(buf, pos)
+                    break
+                except json.JSONDecodeError:
+                    # Retain only the incomplete record. Grow geometrically for
+                    # oversized schemas rather than reparsing every small chunk.
+                    more = fh.read(max(_CHUNK, len(buf) - pos))
+                    if not more:
+                        raise ValueError(f"{path}: invalid or truncated JSON array") from None
+                    buf, pos = buf[pos:] + more, 0
             yield obj
-            buf = stripped[end:]
+            first = False
+        pos += 1
+        if token():
+            raise ValueError(f"{path}: trailing data after JSON array")
+
+
+def _is_array(path: Path) -> bool:
+    with path.open(encoding="utf-8") as fh:
+        for block in iter(lambda: fh.read(_CHUNK), ""):
+            head = block.lstrip(" \t\n\r")
+            if head:
+                return head.startswith("[")
+    return False
 
 
 def iter_records(data_json: Path) -> Iterator[SynSQLRecord]:
     """Stream array or JSONL records, skipping entries without ``db_id``."""
     path = Path(data_json)
-    with path.open(encoding="utf-8") as fh:
-        head = fh.read(64).lstrip()
-    if head.startswith("["):
+    if _is_array(path):
         raw_iter: Iterator[dict] = _iter_json_array(path)
     else:
         def _iter_jsonl() -> Iterator[dict]:
@@ -252,20 +263,23 @@ def iter_records(data_json: Path) -> Iterator[SynSQLRecord]:
             yield SynSQLRecord.from_raw(raw)
 
 
-def load_tables(tables_json: Path) -> dict[str, dict]:
-    """tables.json -> {db_id: raw schema entry}. Fail closed on malformed input."""
-    raw = json.loads(Path(tables_json).read_text(encoding="utf-8"))
-    if isinstance(raw, dict):
-        entries = list(raw.values()) if "db_id" not in raw else [raw]
-    elif isinstance(raw, list):
-        entries = raw
+def load_tables(tables_json: Path, *, selected: set[str] | None = None) -> dict[str, dict]:
+    """Validate every entry but retain only the requested schemas when specified."""
+    path = Path(tables_json)
+    if _is_array(path):
+        entries = _iter_json_array(path)
     else:
-        raise ValueError(f"{tables_json}: expected a list or object of schema entries")
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise ValueError(f"{tables_json}: expected a list or object of schema entries")
+        entries = raw.values() if "db_id" not in raw else (raw,)
     out: dict[str, dict] = {}
     for entry in entries:
         if not isinstance(entry, dict) or not entry.get("db_id"):
             raise ValueError(f"{tables_json}: schema entry without db_id")
-        out[str(entry["db_id"])] = entry
+        key = str(entry["db_id"])
+        if selected is None or key in selected:
+            out[key] = entry
     return out
 
 
@@ -517,10 +531,21 @@ def to_task_ir_with_schema_atoms(
     complexity and histograms. Leak exemptions must use the returned atoms,
     never values reconstructed from the task under inspection.
     """
-    entries = load_tables(tables_json)
+    entries = load_tables(tables_json, selected={db_id})
     if db_id not in entries:
         raise ValueError(f"db_id {db_id!r} not found in {tables_json}")
-    tables, rels = schema_to_tables(entries[db_id])
+    return task_from_schema(entries[db_id], pool=pool, difficulty_profile=difficulty_profile)
+
+
+def task_from_schema(
+    schema: dict,
+    *,
+    pool: str = "synsql",
+    difficulty_profile: GenerationDifficultyProfile = STANDARD_DIFFICULTY_PROFILE,
+) -> tuple[TaskIR, frozenset[str]]:
+    """Build from a single validated tables.json entry, without any answer data."""
+    db_id = str(schema["db_id"])
+    tables, rels = schema_to_tables(schema)
     if len(tables) < 2:
         raise ValueError(f"db {db_id!r}: fewer than 2 tables — trivial, rejected")
     if not rels:

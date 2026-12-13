@@ -3265,6 +3265,14 @@ def _extend_parents_for_identity_links(
     pin the child's columns. Links into a `guarded` parent are left to the main
     pass."""
     targets = dangling_targets or {}
+    # A parent identity may itself need a row in a guarded table. Those
+    # tables cannot grow. Pinning an impossible identity now would leave a
+    # stale child key when the main pass repoints the intermediate parent.
+    fixed: dict[str, list[tuple[tuple[str, ...], set[tuple]]]] = {}
+    for link in live:
+        if link.required and link.parent_table in guarded:
+            keys = {tuple(r.get(c) for c in link.parent_columns) for r in rows[link.parent_table]}
+            fixed.setdefault(link.child_table, []).append((link.child_columns, keys))
     identity_links = [
         rel
         for rel in live
@@ -3286,6 +3294,11 @@ def _extend_parents_for_identity_links(
         present = {
             tuple(p.get(c) for c in rel.parent_columns) for p in parent_rows
         }
+        constraints = [
+            (tuple(rel.parent_columns.index(c) for c in columns), keys)
+            for columns, keys in fixed.get(rel.parent_table, ())
+            if rel.required and set(columns) <= set(rel.parent_columns)
+        ]
         for i, row in enumerate(rows[rel.child_table]):
             dangling = targets.get(_relationship_key(rel))
             if dangling is not None and i == dangling[0]:
@@ -3294,6 +3307,10 @@ def _extend_parents_for_identity_links(
                 continue
             key = tuple(row.get(c) for c in rel.child_columns)
             if any(v is None for v in key):
+                continue
+            if any(tuple(key[i] for i in indices) not in keys for indices, keys in constraints):
+                # Let ordinary FK closure choose a compatible existing parent.
+                # Explicit witness pins remain in force.
                 continue
             if key not in present:
                 minted = _mint_row(parent, _IDENTITY_PARENT_MINT_BASE + counter)

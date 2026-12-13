@@ -1,8 +1,11 @@
 """SQL-aware validation and semantic certification of declarative mart plans."""
 
 from __future__ import annotations
+
 import re
 from collections.abc import Callable, Sequence
+from functools import lru_cache
+from typing import TYPE_CHECKING
 
 from sqlglot import exp, parse_one
 from sqlglot.errors import ParseError
@@ -18,6 +21,9 @@ from elt_taskgen.models import (
     SemanticPattern,
     TaskIR,
 )
+
+if TYPE_CHECKING:
+    from elt_taskgen.generation.plan_ops import Measure
 
 RESERVED_AGGREGATE_DETAIL_KEYS = frozenset(
     {
@@ -96,11 +102,24 @@ def _op_text(op: MartOp) -> str:
     return " ".join(parts).lower()
 
 
-def _parse_expression(text: str) -> exp.Expression | None:
+def _parse_uncached(text: str) -> exp.Expression | None:
     try:
         return parse_one(text, read="duckdb")
     except (ParseError, ValueError):
         return None
+
+
+_cached_expression = lru_cache(maxsize=64)(_parse_uncached)
+
+
+def _parse_expression(text: str) -> exp.Expression | None:
+    # Certification visits the same expression under many independent rules.
+    # Keep small templates only. sqlglot ASTs have mutable parent pointers, so
+    # even a caller that rewrites a subtree must get its own tree.
+    if len(text) > 4096:
+        return _parse_uncached(text)
+    parsed = _cached_expression(text)
+    return None if parsed is None else parsed.copy()
 
 
 def _parse_select_list(select: str) -> exp.Select | None:
@@ -115,28 +134,39 @@ def _aggregates(node: exp.Expression) -> list[exp.AggFunc]:
     return list({id(n): n for n in found}.values())
 
 
+def _aggregate_facts(text: str) -> tuple[bool, bool, bool]:
+    """Aggregate, filtered aggregate and DISTINCT flags for the same expression."""
+    node = _parse_expression(text)
+    aggregates = _aggregates(node) if node is not None else []
+    return (
+        bool(aggregates),
+        any(agg.find(exp.Case) is not None for agg in aggregates),
+        any(agg.find(exp.Distinct) is not None for agg in aggregates),
+    )
+
+
+_cached_facts = lru_cache(maxsize=256)(_aggregate_facts)
+
+
+def _measure_facts(text: str) -> tuple[bool, bool, bool]:
+    return _cached_facts(text) if len(text) <= 4096 else _aggregate_facts(text)
+
+
 def is_filtered_aggregate_expr(text: str) -> bool:
     """Does this measure filter INSIDE the aggregate (``SUM(CASE WHEN ...)``)?
 
     Placement is the construct: a WHERE drops the childless parent's zero row.
     """
-    node = _parse_expression(text)
-    if node is None:
-        return False
-    return any(agg.find(exp.Case) is not None for agg in _aggregates(node))
+    return _measure_facts(text)[1]
 
 
 def is_distinct_aggregate_expr(text: str) -> bool:
     """Is this measure a COUNT(DISTINCT ...)-style fan-out-sensitive count?"""
-    node = _parse_expression(text)
-    if node is None:
-        return False
-    return any(agg.find(exp.Distinct) is not None for agg in _aggregates(node))
+    return _measure_facts(text)[2]
 
 
 def is_aggregate_expr(text: str) -> bool:
-    node = _parse_expression(text)
-    return node is not None and bool(_aggregates(node))
+    return _measure_facts(text)[0]
 
 _NON_NULL_PRESERVING_BINARY = (
     exp.Add,
@@ -481,12 +511,45 @@ def _aggregate_family_problems(op: MartOp, loc: str) -> list[str]:
     return problems
 
 
+_DetailCheck = Callable[[dict[str, str], str], list[str]]
+
+
+@lru_cache(maxsize=64)
+def _cached_details(
+    check: _DetailCheck, items: tuple[tuple[str, str], ...], loc: str
+) -> tuple[str, ...]:
+    return tuple(check(dict(items), loc))
+
+
+def _check_details(check: _DetailCheck, details: dict[str, str], loc: str) -> list[str]:
+    """Reuse only diagnostics derived from the exact details and location.
+
+    An operation can be visited by both validation and compilation. Callers
+    can edit its details in place and append to the returned problem list.
+    """
+    if len(details) > 32 or type(loc) is not str or len(loc) > 256:
+        return check(details, loc)
+    items = tuple(details.items())
+    size = 0
+    for key, value in items:
+        if type(key) is not str or type(value) is not str:
+            return check(details, loc)
+        size += len(key) + len(value)
+    if size > 4096:
+        return check(details, loc)
+    return list(_cached_details(check, items, loc))
+
+
 def _extrema_problems(op: MartOp, loc: str) -> list[str]:
+    return _check_details(_extrema_details, op.details, loc)
+
+
+def _extrema_details(details: dict[str, str], loc: str) -> list[str]:
     problems: list[str] = []
-    select = op.details.get("select", "").strip()
-    partition_by = op.details.get("partition_by", "").strip()
-    order_by = op.details.get("order_by", "").strip()
-    tie_break = op.details.get("tie_break", "").strip()
+    select = details.get("select", "").strip()
+    partition_by = details.get("partition_by", "").strip()
+    order_by = details.get("order_by", "").strip()
+    tie_break = details.get("tie_break", "").strip()
     if not select:
         problems.append(
             f"{loc}: extrema op needs an explicit details['select'] "
@@ -561,8 +624,12 @@ def _extrema_problems(op: MartOp, loc: str) -> list[str]:
 
 
 def _window_problems(op: MartOp, loc: str) -> list[str]:
+    return _check_details(_window_details, op.details, loc)
+
+
+def _window_details(details: dict[str, str], loc: str) -> list[str]:
     problems: list[str] = []
-    select = op.details.get("select", "").strip()
+    select = details.get("select", "").strip()
     if not select:
         problems.append(f"{loc}: window op needs an explicit details['select']")
         return problems
@@ -594,8 +661,12 @@ def _window_problems(op: MartOp, loc: str) -> list[str]:
 
 
 def _conditional_problems(op: MartOp, loc: str) -> list[str]:
+    return _check_details(_conditional_details, op.details, loc)
+
+
+def _conditional_details(details: dict[str, str], loc: str) -> list[str]:
     problems: list[str] = []
-    select = op.details.get("select", "").strip()
+    select = details.get("select", "").strip()
     if not select:
         problems.append(f"{loc}: conditional op needs an explicit details['select']")
         return problems
@@ -619,24 +690,28 @@ def _conditional_problems(op: MartOp, loc: str) -> list[str]:
 
 
 def _ratio_problems(op: MartOp, loc: str) -> list[str]:
+    return _check_details(_ratio_details, op.details, loc)
+
+
+def _ratio_details(details: dict[str, str], loc: str) -> list[str]:
     problems: list[str] = []
-    select = op.details.get("select", "").strip()
+    select = details.get("select", "").strip()
     if not select:
         problems.append(f"{loc}: ratio op needs an explicit details['select']")
         return problems
-    units = op.details.get("units", "").strip().lower()
+    units = details.get("units", "").strip().lower()
     if units not in ("fraction", "percent"):
         problems.append(
             f"{loc}: ratio op must declare details['units'] as 'fraction' or "
             "'percent' — the ELT-Bench audit traced 178 values scoring 0% to a "
             "silent 100x scale mismatch"
         )
-    if not op.details.get("null_result", "").strip():
+    if not details.get("null_result", "").strip():
         problems.append(
             f"{loc}: ratio op must declare details['null_result'] (what the column "
             "is when the denominator is 0 or NULL)"
         )
-    if not op.details.get("rounding", "").strip():
+    if not details.get("rounding", "").strip():
         problems.append(f"{loc}: ratio op must declare details['rounding']")
     parsed = _parse_select_list(select)
     if parsed is None:
@@ -733,17 +808,28 @@ def op_problems(op: MartOp, *, loc: str = "op") -> list[str]:
     return []
 
 
-def _identifier_names(text: str) -> set[str]:
+def _column_names(text: str) -> frozenset[str]:
     """Bare column names mentioned in a select-list fragment."""
     parsed = _parse_select_list(text)
     if parsed is None:
-        return set()
-    return {c.name for c in parsed.find_all(exp.Column)}
+        return frozenset()
+    return frozenset(c.name for c in parsed.find_all(exp.Column))
+
+
+_cached_names = lru_cache(maxsize=64)(_column_names)
+
+
+def _identifier_names(text: str) -> set[str]:
+    return set(_cached_names(text) if len(text) <= 4096 else _column_names(text))
 
 
 def _select_projections(op: MartOp) -> list[tuple[str, exp.Expression]] | None:
     """(output alias, projected expression) for an op with a select list."""
-    parsed = _parse_select_list(op.details.get("select", "").strip())
+    return _projections(op.details.get("select", "").strip())
+
+
+def _projections(select: str) -> list[tuple[str, exp.Expression]] | None:
+    parsed = _parse_select_list(select)
     if parsed is None:
         return None
     out: list[tuple[str, exp.Expression]] = []
@@ -773,35 +859,47 @@ def _claimed_columns(op: MartOp) -> dict[str, MartColumnKind]:
         # passthrough.
         group = _identifier_names(op.details.get("group_by", ""))
         return {c: claim for c in op.columns if c not in group}
-    projections = _select_projections(op)
+    select = op.details.get("select", "").strip()
+    partition = op.details.get("partition_by", "") if op.kind is MartOpKind.EXTREMA else ""
+    if type(op.kind) is MartOpKind and len(select) + len(partition) <= 4096:
+        aliases = _cached_claims(op.kind, select, partition)
+    else:
+        aliases = _projection_claims(op.kind, select, partition)
+    # An unparseable list has to claim every declared column. op_problems
+    # reports the parse failure. An empty list of matches is distinct.
+    return dict.fromkeys(op.columns if aliases is None else aliases, claim)
+
+
+def _projection_claims(
+    kind: MartOpKind, select: str, partition_by: str
+) -> tuple[str, ...] | None:
+    projections = _projections(select)
     if projections is None:
-        # Unparseable select list: claim everything rather than nothing
-        # (op_problems reports the parse failure).
-        return {c: claim for c in op.columns}
-    if op.kind is MartOpKind.EXTREMA:
-        # The ARGMAX payload is a bare renamed column (picking the row IS the
-        # computation), so everything but the partition key is ranked.
-        partition = _identifier_names(op.details.get("partition_by", ""))
-        return {
-            alias: claim
-            for alias, node in projections
+        return None
+    if kind is MartOpKind.EXTREMA:
+        # Picking the row computes the payload even for a bare column.
+        partition = _identifier_names(partition_by)
+        return tuple(
+            alias for alias, node in projections
             if alias not in partition
             and not (isinstance(node, exp.Column) and node.name in partition)
-        }
-    marker = _CLAIM_MARKER[op.kind]
-    return {
-        alias: claim
-        for alias, node in projections
+        )
+    marker = _CLAIM_MARKER[kind]
+    return tuple(
+        alias for alias, node in projections
         if isinstance(node, marker) or node.find(marker) is not None
-    }
+    )
+
+
+_cached_claims = lru_cache(maxsize=64)(_projection_claims)
 
 
 def _produced_aliases(op: MartOp) -> set[str]:
     """Output aliases the op's OWN select list introduces (empty if it has none)."""
     if op.kind in AGGREGATE_FAMILY_KINDS:
         return {alias for alias, _expression in measure_items(op)}
-    projections = _select_projections(op) if op.details.get("select") else None
-    return {alias for alias, _ in projections} if projections else set()
+    inputs = _select_inputs(op)
+    return {alias for alias, _ in inputs} if inputs else set()
 
 
 def column_kinds_from_plan(plan: MartPlan) -> dict[str, MartColumnKind]:
@@ -869,6 +967,31 @@ def computed_column_count(mart: MartSpec) -> int:
     return sum(1 for c in mart.columns if c.computed)
 
 
+def _projection_inputs(select: str) -> tuple[tuple[str, frozenset[str]], ...] | None:
+    """Capture dependency names without sharing mutable projection trees."""
+    parsed = _parse_select_list(select)
+    if parsed is None:
+        return None
+    result = []
+    for projection in parsed.expressions:
+        inner = projection.this if isinstance(projection, exp.Alias) else projection
+        dependencies = {c.name for c in inner.find_all(exp.Column)}
+        if isinstance(inner, exp.Column):
+            dependencies.add(inner.name)
+        result.append((projection.alias_or_name, frozenset(dependencies)))
+    return tuple(result)
+
+
+_cached_inputs = lru_cache(maxsize=64)(_projection_inputs)
+
+
+def _select_inputs(op: MartOp) -> tuple[tuple[str, frozenset[str]], ...] | None:
+    select = op.details.get("select", "").strip()
+    if not select:
+        return None
+    return _cached_inputs(select) if len(select) <= 4096 else _projection_inputs(select)
+
+
 def _aggregate_dependent_aliases(plan: MartPlan) -> tuple[set[str], ...]:
     """Aggregate-derived aliases visible to each op before it executes.
 
@@ -895,20 +1018,9 @@ def _aggregate_dependent_aliases(plan: MartPlan) -> tuple[set[str], ...]:
             # until a following named projection exposes the mart names.
             outgoing |= {alias for alias, _ in measure_items(op)}
 
-        projections = (
-            _select_projections(op) if op.details.get("select", "").strip() else None
-        )
-        if projections is not None:
-            projected: set[str] = set()
-            for alias, expression in projections:
-                dependencies = {
-                    column.name for column in expression.find_all(exp.Column)
-                }
-                if isinstance(expression, exp.Column):
-                    dependencies.add(expression.name)
-                if dependencies & outgoing:
-                    projected.add(alias)
-            outgoing = projected
+        inputs = _select_inputs(op)
+        if inputs is not None:
+            outgoing = {alias for alias, dependencies in inputs if dependencies & outgoing}
 
         binding = op.details.get("name", "")
         if binding:
@@ -929,6 +1041,8 @@ def _certifies_aggregate_then_filter(plan: MartPlan) -> bool:
     post-aggregate filter on an unrelated passthrough attribute.
     """
 
+    if not any(o.kind is MartOpKind.FILTER and o.predicate for o in plan.ops):
+        return False
     visible_before = _aggregate_dependent_aliases(plan)
     for index, op in enumerate(plan.ops):
         if op.kind is not MartOpKind.FILTER or not op.predicate:

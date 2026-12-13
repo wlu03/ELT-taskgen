@@ -1030,6 +1030,28 @@ class ProviderReportedCostWinsTest(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 class RoutingConfigTest(unittest.TestCase):
+    def test_exact_bytes_are_reparsed_on_change_and_copies_are_independent(self):
+        config = _provider_config_module
+        config._parsed_agents_document.cache_clear()
+        self.addCleanup(config._parsed_agents_document.cache_clear)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "agents.yaml"
+            path.write_bytes(b"roles: {editor: {max_tokens: 200}}")
+            first = config._read_agents_document(path)
+            first["roles"]["editor"]["max_tokens"] = 42
+            second = config._read_agents_document(path)
+            self.assertEqual(second["roles"]["editor"]["max_tokens"], 200)
+            self.assertEqual(config._parsed_agents_document.cache_info().hits, 1)
+            path.write_bytes(b"roles: {editor: {max_tokens: 201}}")
+            changed = config._read_agents_document(path)
+            self.assertEqual(changed["roles"]["editor"]["max_tokens"], 201)
+            path.write_bytes(b"roles: [")
+            with self.assertRaisesRegex(ValueError, "not valid UTF-8 YAML"):
+                config._read_agents_document(path)
+            path.unlink()
+            with self.assertRaises(FileNotFoundError):
+                config._read_agents_document(path)
+
     def test_packaged_default_matches_agents_yaml_and_fingerprint(self):
         """The wheel fallback is the packaged YAML, never a copied literal."""
         from elt_taskgen.review import metrology as metrology_mod

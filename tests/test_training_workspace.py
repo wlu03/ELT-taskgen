@@ -57,6 +57,7 @@ def _write_candidate(attempt) -> None:
 
 class WorkspacePackageTests(unittest.TestCase):
     def test_accepts_new_contract_but_rejects_mixed_or_modified_specifications(self) -> None:
+        from elt_taskgen.export import legacy_specification
         from elt_taskgen.export.eltbench import _dump_yaml, build_data_model, public_documentation
 
         package = load_workspace_package(FIXTURE_RELEASE, TASK_ID)
@@ -68,6 +69,11 @@ class WorkspacePackageTests(unittest.TestCase):
             doc_path = public / "documentation" / "README.md"
             model_path.chmod(0o644)
             doc_path.chmod(0o644)
+            # The checked-in release already uses the new contract. Build
+            # the legacy pair explicitly before mixing the two versions.
+            model_path.write_text(_dump_yaml(legacy_specification.data_model(package.task), sort_keys=False))
+            doc_path.write_text(legacy_specification.public_documentation(package.task))
+            self.assertEqual(load_workspace_package(copied, TASK_ID, verify=False).task_id, TASK_ID)
             model = build_data_model(package.task)
             model_path.write_text(_dump_yaml(model, sort_keys=False))
             with self.assertRaisesRegex(WorkspacePackageError, "TaskIR specification"):

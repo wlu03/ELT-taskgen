@@ -2351,6 +2351,15 @@ class TestFreezeRelease(_FreezeReleaseHarness):
         self.assertEqual(semantic_other.semantic_scorer_version, "9.9.9")
         self.assertNotEqual(semantic_other.release_id, other.release_id)
 
+    def test_release_verification_keeps_the_pre_typed_semantic_version(self):
+        with mock.patch.object(release, "SEMANTIC_SCORER_VERSION", "1.0.0"):
+            manifest = self.freeze()
+        self.assertEqual(manifest.semantic_scorer_version, "1.0.0")
+        self.assertEqual(release.SEMANTIC_SCORER_VERSION, "1.1.0")
+        verified = release.verify_release(self.out_dir)
+        self.assertTrue(verified.ok, verified.failures)
+        self.assertEqual(verified.release_id, manifest.release_id)
+
     def test_legacy_manifest_without_the_new_fields_still_loads(self):
         """Every 2.0 manifest must keep PARSING (defaults identify it)."""
         manifest = self.freeze()

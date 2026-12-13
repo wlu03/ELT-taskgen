@@ -306,6 +306,7 @@ class RepairCommitAtomicityTest(unittest.TestCase):
             workspace,
             stage_runners={
                 "contamination_pre": pass_outcome,
+                "realistic_data_gen": pass_outcome,
                 "generate": pass_outcome,
                 "reference": pass_outcome,
                 "author": pass_outcome,

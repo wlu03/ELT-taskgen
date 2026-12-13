@@ -4,7 +4,9 @@ from __future__ import annotations
 import math
 import os
 import re
+from copy import deepcopy
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -30,6 +32,12 @@ def default_agents_config_path() -> Path:
     return resource_path("config/agents.yaml")
 
 
+@lru_cache(maxsize=1)
+def _parsed_agents_document(payload: bytes) -> Any:
+    """Keep one small immutable input. Callers receive isolated copies of its parse."""
+    return yaml.safe_load(payload.decode("utf-8")) or {}
+
+
 def _read_agents_document(path: Path) -> dict:
     """Parse one immutable byte snapshot of an agents configuration."""
 
@@ -41,7 +49,10 @@ def _read_agents_document(path: Path) -> dict:
             f"agents config not found: {source} (packaged resource required; fail closed)"
         ) from exc
     try:
-        doc = yaml.safe_load(payload.decode("utf-8")) or {}
+        if len(payload) <= 131072:
+            doc = deepcopy(_parsed_agents_document(payload))
+        else:
+            doc = yaml.safe_load(payload.decode("utf-8")) or {}
     except (UnicodeDecodeError, yaml.YAMLError) as exc:
         raise ValueError(f"agents config {source} is not valid UTF-8 YAML") from exc
     if not isinstance(doc, dict):

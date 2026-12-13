@@ -17,14 +17,11 @@ import threading
 import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import rsa
-import snowflake.connector
 import yaml
 
 from common import (
     PROFILE, REPO, SanitizedCommandRunner, begin_snowflake_grading, cleanup_snowflake,
-    environment_variables, qualify_snowflake, read, write,
+    environment_variables, qualify_snowflake, read, scoped_task_notes, write,
 )
 from elt_taskgen.runtime.airbyte import (
     AIRBYTE_TERMINAL_JOB_STATUSES, AirbyteClient, access_token_provider,
@@ -292,31 +289,6 @@ class GatewayBridge(AirbyteGateway):
         return result
 
 
-def start_desktop_relay(name, agent, gateway_port, sf_host, runenv):
-    from desktop_relay import CONTROL_PORT
-    script = Path(__file__).with_name("desktop_relay.py")
-    subprocess.run([
-        "docker", "run", "--rm", "--detach", "--pull=never", "--name", name,
-        "--network", "bridge", "--publish", f"127.0.0.1::{CONTROL_PORT}",
-        "--user", f"{os.getuid()}:{os.getgid()}", "--cap-drop=ALL", "--read-only",
-        "--security-opt=no-new-privileges", "--pids-limit=96", "--memory=128m",
-        "--mount", f"type=bind,src={script},dst=/relay.py,readonly",
-        "--entrypoint", "python", runenv["ELT_EVAL_SWE_IMAGE"],
-        "/relay.py", agent, str(gateway_port), sf_host,
-    ], check=True, capture_output=True, timeout=30)
-    address = subprocess.check_output(["docker", "port", name, f"{CONTROL_PORT}/tcp"],
-                                      text=True, timeout=20).strip()
-    match = re.fullmatch(r"127\.0\.0\.1:(\d+)", address)
-    if not match:
-        raise RuntimeError("Docker Desktop did not bind SWE-ReX control to loopback")
-    return int(match[1])
-
-
-def connect_egress(container, network):
-    subprocess.run(["docker", "network", "connect", "--alias", "elt-egress", network, container],
-                   check=True, capture_output=True, timeout=30)
-
-
 def write_state(out, state, **extra):
     write(out/"phase.json",{"status":state,**extra})
     print(state,flush=True)
@@ -421,7 +393,9 @@ def replay_destinations(client, connection_ids, destination_configs, development
 
 def install_attempt_inputs(public, inputs, cfg, pem, scoped, workspace, server_port, credential, sfhost,
                            *, gateway_host="host.docker.internal"):
+    notes = scoped_task_notes((public / "documentation/README.md").read_text(encoding="utf-8"))
     shutil.copytree(public, inputs)
+    (inputs / "documentation/README.md").write_text(notes, encoding="utf-8")
     keyfile = inputs / "snowflake_key.p8"
     keyfile.write_bytes(pem)
     keyfile.chmod(0o600)
@@ -438,17 +412,22 @@ def install_attempt_inputs(public, inputs, cfg, pem, scoped, workspace, server_p
         **credential, "authenticator": "SNOWFLAKE_JWT", "private_key_file": "/workspace/snowflake_key.p8",
     })
     shutil.copyfile(Path(__file__).with_name("sync_jobs.py"), inputs / "sync_jobs.py")
+    # The frozen public package also ships an unscoped status checker. Only
+    # the scoped helper understands the credentials and gateway for this run.
+    (inputs / "check_job_status.py").unlink(missing_ok=True)
     with (inputs / "documentation" / "airbyte_Provider.md").open("a") as guide:
         guide.write("\n\n## Airbyte authentication in this workspace\n\n" + AIRBYTE_PROVIDER_GUIDANCE + "\n")
-    with (inputs / "documentation" / "trigger_job.md").open("a") as guide:
+    with (inputs / "documentation" / "trigger_job.md").open("w") as guide:
         guide.write(
-            "\n\n## Trigger and monitor syncs in this workspace\n\n"
+            "# Trigger and monitor syncs in this workspace\n\n"
             "After `terraform apply`, run `python /workspace/sync_jobs.py trigger`. "
             "Run `python /workspace/sync_jobs.py status` to check the jobs. "
             "The helper reads your connection IDs from Terraform state and uses the real password "
             "directly from config.yaml. Tool output masks the password as `[scoped credential]`. "
             "Use the helper for syncs and status instead of copying the display placeholder. "
-            "After repairing a failed sync, append `--retry-failed` to the trigger command.\n"
+            "After repairing a failed sync, append `--retry-failed` to the trigger command. "
+            "The status command returns 0 when all jobs succeeded, 1 for errors or failed jobs "
+            "and 2 while jobs are pending or have not started.\n"
         )
     with (inputs / "documentation" / "destination_snowflake.md").open("a") as guide:
         guide.write(
@@ -457,11 +436,11 @@ def install_attempt_inputs(public, inputs, cfg, pem, scoped, workspace, server_p
             'In your submitted dbt profile, set `private_key_path: /workspace/snowflake_key.p8` '
             'and use the account, user, role, and warehouse from config.yaml.\n'
         )
-    if cfg.get("flat_files"):
+    if (inputs / "documentation" / "source_file.md").is_file():
         with (inputs / "documentation" / "source_file.md").open("a") as guide:
             guide.write(
-                "\n\nUse the workspace's `Airbyte.config.files_definition_id` value from config.yaml "
-                "for every flat-file source. It trusts the fixture's TLS certificate.\n"
+                "\n\nFor assigned flat-file sources, use `Airbyte.config.files_definition_id` "
+                "from config.yaml. This connector trusts the fixture's TLS certificate.\n"
             )
 
 
@@ -505,6 +484,11 @@ def replay_saved_submission(archived, workspace, inputs, out, runenv, scoped, pe
 
 
 def run_one(root, out, selected, *, archived=None, agent="spider", smoke=False, reference=False, desktop=False):
+    # The DuckDB launchers also use this module's gateway and input helpers.
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    import snowflake.connector
+
     from security import (
         EGRESS_PROXY, agent_gateway_address, qualification_digest, require_launch_preflight,
         require_live_isolation, require_reference_canary, safe_agent_network,
@@ -616,7 +600,6 @@ def run_one(root, out, selected, *, archived=None, agent="spider", smoke=False, 
                       "container":container,"network":agent_network,"workspace":str(tmp/"workspace"),"cache":str(tmp/"cache"),
                       "agent_image":runenv.get("ELT_EVAL_SWE_IMAGE"),
                       **({"control_port": control_port} if control_port else {}),
-                      "airbyte_provider_guidance":AIRBYTE_PROVIDER_GUIDANCE,
                       "upstream":str(BENCH/"agents"/upstream_dir),"status":str(out/"agent_status.json"),
                       "result":str(out/result_file),"budget_usd":6.0,"smoke":smoke}
                 write(tmp/"spec.json",spec)

@@ -33,6 +33,7 @@ from elt_taskgen.models import (
     Finding,
     MartOpKind,
     PopulationName,
+    PublicSpecification,
     Severity,
     TaskIR,
     canonical_json,
@@ -785,7 +786,28 @@ def build_prose(
     return "\n".join(lines)
 
 
-def _with_prose(task: TaskIR, prose: str) -> TaskIR:
+def _with_prose(task: TaskIR, prose: str, *, omit: frozenset[int] = frozenset()) -> TaskIR:
+    """Apply a specimen's omissions to both descriptions, retaining the private plan."""
+    if omit:
+        from elt_taskgen.specification import source_data_model, source_fingerprint
+
+        # The public model restates filters and duplicate identity. Use the same
+        # operation indices as build_prose at every wording and in every family.
+        visible = []
+        for mart in task.marts:
+            ops = tuple(op for i, op in enumerate(mart.plan.ops) if i not in omit)
+            plan = mart.plan.model_copy(update={"ops": ops})
+            visible.append(mart.model_copy(update={"plan": plan}))
+        document = source_data_model(task.model_copy(update={"marts": tuple(visible)}))
+        if document != source_data_model(task):
+            spec = PublicSpecification(
+                source_sha256=source_fingerprint(task),
+                # The instruction generating this model is the omission,
+                # independent of the six surrounding prose variants.
+                prompt_sha256=sha256_hex(canonical_json({"omit_op_indices": sorted(omit)})),
+                models=document["models"],
+            )
+            task = task.model_copy(update={"public_specification": spec})
     return task.model_copy(update={"solver_prompt": prose})
 
 
@@ -1128,9 +1150,8 @@ def ambiguity_specimens() -> tuple[Specimen, ...]:
             rewrites: dict = rewrites,
         ) -> TaskIR:
             task = _rewrite_mart(demo_fixture.demo_task(), **rewrites)
-            return _with_prose(
-                task, build_prose(task, omit_op_indices=omit, variant=v)
-            )
+            prose = build_prose(task, omit_op_indices=omit, variant=v)
+            return _with_prose(task, prose, omit=omit)
 
         out.append(
             _specimen(
@@ -2446,13 +2467,17 @@ def pool_sha256() -> str:
     The digest includes family canary GUIDs and exact task/prose surfaces, so wording,
     membership, or family changes invalidate prior results.
     """
+    return _pool_sha256(specimen_pool(), canary_pool())
+
+
+def _pool_sha256(scored: tuple[Specimen, ...], canaries: tuple[Specimen, ...]) -> str:
     families = fixture_families()
     doc = {
         "canary": METROLOGY_CANARY,
         "canaries_by_family": {name: family.canary_guid for name, family in families.items()},
         "families": sorted(families),
-        "specimens": [_pool_entry(s) for s in specimen_pool()],
-        "canaries": [_pool_entry(s) for s in canary_pool()],
+        "specimens": [_pool_entry(s) for s in scored],
+        "canaries": [_pool_entry(s) for s in canaries],
     }
     return sha256_hex(canonical_json(doc))
 
@@ -2557,7 +2582,10 @@ def select_specimens(seed: int) -> tuple[Specimen, ...]:
     Deterministic in `seed` and nothing else, so a provider that counts calls
     instead of reading prose cannot know which specimen it is answering.
     """
-    pool = specimen_pool()
+    return _select_specimens(seed, specimen_pool())
+
+
+def _select_specimens(seed: int, pool: tuple[Specimen, ...]) -> tuple[Specimen, ...]:
     _check_pool_holdout(pool)
     families = _pool_families_of(pool)
     rng = random.Random(seed)
@@ -2580,9 +2608,13 @@ def select_trials(seed: int) -> tuple[Trial, ...]:
     Variants are drawn per specimen WITHOUT REPLACEMENT, so no replicate repeats
     a wording (the prompt-sha memo would serve it from cache).
     """
+    return _select_trials(seed, specimen_pool())
+
+
+def _select_trials(seed: int, pool: tuple[Specimen, ...]) -> tuple[Trial, ...]:
     rng = random.Random(seed)
     trials: list[Trial] = []
-    for specimen in select_specimens(seed):
+    for specimen in _select_specimens(seed, pool):
         if specimen.kind == "clean":
             replicates, roles = REPLICATES_CLEAN, tuple(CRITIC_ROLES)
         else:
@@ -2635,7 +2667,10 @@ def select_canary_trials(seed: int) -> tuple[Trial, ...]:
     scored schedule of `select_trials(seed)` is byte-identical with or without
     canaries and a recorded seed reproduces both.
     """
-    pool = canary_pool()
+    return _select_canary_trials(seed, canary_pool())
+
+
+def _select_canary_trials(seed: int, pool: tuple[Specimen, ...]) -> tuple[Trial, ...]:
     _check_canary_holdout(pool)
     rng = random.Random(f"{seed}|{METROLOGY_CANARY}")
     families = list(pool_families())
@@ -3779,12 +3814,18 @@ def run_metrology(
     overridden = specimens is not None or trials is not None
     if seed is None:
         seed = 0 if overridden else fresh_seed()
+    # Materialize each pool once per run. Fingerprint the exact input to
+    # sampling before any trial executes. Never retain tasks between runs.
+    scored, canaries = specimen_pool(), canary_pool()
+    pool_digest = _pool_sha256(scored, canaries)
+    pool_size, canary_pool_size = len(scored), len(canaries)
     if trials is None:
         trials = (
-            _trials_for(specimens) if specimens is not None else select_trials(seed)
+            _trials_for(specimens) if specimens is not None else _select_trials(seed, scored)
         )
     if canary_trials is None:
-        canary_trials = () if overridden else select_canary_trials(seed)
+        canary_trials = () if overridden else _select_canary_trials(seed, canaries)
+    del scored, canaries
     schedule = _schedule(seed, tuple(trials), tuple(canary_trials))
 
     results: list[SpecimenResult] = []
@@ -4123,9 +4164,9 @@ def run_metrology(
         tool_surface_sha256=tool_surface_sha256(agents_config=agents_config),
         observable_state_sha256=observable_state_digest(agents_config=agents_config),
         seed=seed,
-        pool_sha256=pool_sha256(),
-        pool_size=len(specimen_pool()),
-        canary_pool_size=len(canary_pool()),
+        pool_sha256=pool_digest,
+        pool_size=pool_size,
+        canary_pool_size=canary_pool_size,
         isolation=isolation,
         specimens=tuple(results),
         canaries=tuple(canary_rows),

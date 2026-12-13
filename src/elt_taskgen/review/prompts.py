@@ -1081,7 +1081,7 @@ SEMANTIC_AUTHOR_SESSION_PROTOCOL = (
     "prose_mart_<mart>_rule_<operation> names the OPERATION KIND of the rule(s) "
     "of that mart that are not represented — source, filter, join, aggregate, "
     "filtered_aggregate, distinct, extrema, window, dedupe, derive, conditional, "
-    "ratio, union or tie_break — so re-read every numbered rule of that kind in "
+    "ratio, union, transitive_closure or tie_break — so re-read every numbered rule of that kind in "
     "that mart's MART PLAN SUMMARY and give each its own complete passage. "
     "prose_operator_<category> names the operator category flagged. names= is "
     "ordered mart by mart: a mart name, then the public tables, columns and "

@@ -26,6 +26,34 @@ def write(path, value):
     path.chmod(0o600)
 
 
+def scoped_task_notes(text):
+    """Adapt a frozen Snowflake specification before the client copies it."""
+    from elt_taskgen.export.eltbench import runtime_documentation_for
+
+    index = runtime_documentation_for({}, "snowflake")["README.md"].rstrip()
+    if not text.startswith(index + "\n\n# "):
+        raise ValueError("Unrecognized public task index")
+    specification, section, tables = text[len(index):].partition("## Source tables\n")
+    placement = (
+        "Create every mart in the same database and schema the raw source\n"
+        "tables are loaded into: the destination namespace named in\n"
+        "`config.yaml`. A mart built in any other schema is not found and does\n"
+        "not count, so do not route marts to a separate schema."
+    )
+    if not section or specification.count(placement) != 1:
+        raise ValueError("Unrecognized public transformation specification")
+    # Remove the source catalog's installation-specific cardinalities only.
+    tables = re.sub(
+        r"^(Source table \w+ of the \w+ database) \(\d+ real rows\)\.$",
+        r"\1.", tables, flags=re.MULTILINE,
+    )
+    instructions = "Create the requested models in the destination namespace assigned in `config.yaml`."
+    return (
+        "The connector examples are illustrative. Use the assigned settings in "
+        "`/workspace/config.yaml`." + specification.replace(placement, instructions) + section + tables
+    )
+
+
 def environment_variables():
     env = {}
     env_path = REPO / ".env"

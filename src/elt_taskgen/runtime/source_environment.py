@@ -8,12 +8,15 @@ work.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import math
 import re
 import shutil
+import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -487,47 +490,10 @@ class SourceEnvironment:
         files = [(name, raw) for name, raw in entries if raw.get("backend") == "files"]
 
         if postgres:
-            runner.run(
-                self._compose(
-                    "exec",
-                    "--no-TTY",
-                    "elt-postgres",
-                    "dropdb",
-                    "-U",
-                    "postgres",
-                    "--if-exists",
-                    "--force",
-                    database,
-                )
-            )
-            runner.run(
-                self._compose(
-                    "exec",
-                    "--no-TTY",
-                    "elt-postgres",
-                    "createdb",
-                    "-U",
-                    "postgres",
-                    database,
-                )
-            )
-            for table, raw in postgres:
-                path = self._artifact_file(raw, "rendered_file", table)
-                runner.run(
-                    self._compose(
-                        "exec",
-                        "--no-TTY",
-                        "elt-postgres",
-                        "psql",
-                        "-v",
-                        "ON_ERROR_STOP=1",
-                        "-U",
-                        "postgres",
-                        "-d",
-                        database,
-                    ),
-                    stdin_path=path,
-                )
+            scripts = [
+                self._artifact_file(raw, "rendered_file", table) for table, raw in postgres
+            ]
+            self._seed_postgres(runner, database, scripts)
 
         if mongodb:
             runner.run(
@@ -549,23 +515,7 @@ class SourceEnvironment:
                     )
                 path = self._artifact_file(raw, "rendered_file", table)
                 if path.stat().st_size:
-                    # Insert the documents as ELT-Bench's setup/mongo.py does:
-                    # without their null-valued fields.
-                    documents = self.environment_dir / (
-                        ".mongo-import-"
-                        + hashlib.sha256(table.encode("utf-8")).hexdigest()[:12]
-                        + ".jsonl"
-                    )
-                    if documents.exists():
-                        raise SourceEnvironmentError(
-                            f"temporary Mongo import already exists: {documents}"
-                        )
-                    try:
-                        with documents.open("x", encoding="utf-8") as handle:
-                            handle.write(
-                                mongo_import_documents(path.read_text(encoding="utf-8"))
-                            )
-                        documents.chmod(0o600)
+                    with self._mongo_input(path) as documents:
                         runner.run(
                             self._compose(
                                 "exec",
@@ -581,8 +531,6 @@ class SourceEnvironment:
                             ),
                             stdin_path=documents,
                         )
-                    finally:
-                        documents.unlink(missing_ok=True)
                 else:
                     runner.run(
                         self._compose(
@@ -629,18 +577,7 @@ class SourceEnvironment:
         for bucket in sorted(buckets):
             if not _SAFE_BUCKET.fullmatch(bucket):
                 raise SourceEnvironmentError(f"unsafe generated bucket name: {bucket!r}")
-            runner.run(
-                self._compose(
-                    "exec",
-                    "--no-TTY",
-                    "elt-localstack",
-                    "sh",
-                    "-ceu",
-                    'awslocal s3 rb "$1" --force >/dev/null 2>&1 || true; awslocal s3 mb "$1"',
-                    "sh",
-                    f"s3://{bucket}",
-                )
-            )
+        uploads: list[tuple[str, str, list[Path]]] = []
         for table, raw in s3:
             bucket = str(raw["bucket"])
             directory = self._artifact_dir(raw, "rendered_dir", table)
@@ -652,6 +589,8 @@ class SourceEnvironment:
             parts = sorted(directory.glob(pattern))
             if not parts:
                 raise SourceEnvironmentError(f"S3 table {table!r} has no {pattern} parts")
+            if any(not part.is_file() or not part.resolve().is_relative_to(directory) for part in parts):
+                raise SourceEnvironmentError(f"invalid S3 part for table {table!r}")
             object_key = raw.get("object_key")
             if object_key is not None:
                 object_key = str(object_key).strip("/")
@@ -664,38 +603,7 @@ class SourceEnvironment:
                     raise SourceEnvironmentError(
                         f"unsafe generated S3 object key for {table!r}: {object_key!r}"
                     )
-                # Concatenate generated JSONL chunks at deployment to preserve
-                # ELT-Bench's single-object contract.
-                merged = self.environment_dir / (
-                    ".s3-upload-"
-                    + hashlib.sha256(table.encode("utf-8")).hexdigest()[:12]
-                    + ".jsonl"
-                )
-                if merged.exists():
-                    raise SourceEnvironmentError(
-                        f"temporary S3 upload already exists: {merged}"
-                    )
-                try:
-                    with merged.open("xb") as destination:
-                        for part in parts:
-                            with part.open("rb") as source:
-                                shutil.copyfileobj(source, destination)
-                    merged.chmod(0o600)
-                    runner.run(
-                        self._compose(
-                            "exec",
-                            "--no-TTY",
-                            "elt-localstack",
-                            "awslocal",
-                            "s3",
-                            "cp",
-                            "-",
-                            f"s3://{bucket}/{object_key}",
-                        ),
-                        stdin_path=merged,
-                    )
-                finally:
-                    merged.unlink(missing_ok=True)
+                uploads.append((bucket, object_key, parts))
                 continue
             prefix = str(raw.get("key_prefix") or f"{table}/").strip("/")
             if not prefix or any(part in ("", ".", "..") for part in prefix.split("/")):
@@ -703,21 +611,75 @@ class SourceEnvironment:
                     f"unsafe generated S3 key prefix for {table!r}: {prefix!r}"
                 )
             for part in parts:
-                runner.run(
-                    self._compose(
-                        "exec",
-                        "--no-TTY",
-                        "elt-localstack",
-                        "awslocal",
-                        "s3",
-                        "cp",
-                        "-",
-                        f"s3://{bucket}/{prefix}/{part.name}",
-                    ),
-                    stdin_path=part,
-                )
+                uploads.append((bucket, f"{prefix}/{part.name}", [part]))
         for bucket in sorted(buckets):
             for object_key, path in file_compatibility_uploads:
+                uploads.append((bucket, object_key, [path]))
+        if uploads:
+            self._seed_s3(runner, uploads)
+
+    def _seed_postgres(self, runner: Runner, database: str, scripts: list[Path]) -> None:
+        """Load each validated script into a separate psql session in table order."""
+        runner.run(
+            self._compose(
+                "exec",
+                "--no-TTY",
+                "elt-postgres",
+                "dropdb",
+                "-U",
+                "postgres",
+                "--if-exists",
+                "--force",
+                database,
+            )
+        )
+        runner.run(
+            self._compose(
+                "exec",
+                "--no-TTY",
+                "elt-postgres",
+                "createdb",
+                "-U",
+                "postgres",
+                database,
+            )
+        )
+        for path in scripts:
+            runner.run(
+                self._compose(
+                    "exec",
+                    "--no-TTY",
+                    "elt-postgres",
+                    "psql",
+                    "-v",
+                    "ON_ERROR_STOP=1",
+                    "-U",
+                    "postgres",
+                    "-d",
+                    database,
+                ),
+                stdin_path=path,
+            )
+
+    def _seed_s3(
+        self, runner: Runner, uploads: list[tuple[str, str, list[Path]]]
+    ) -> None:
+        """Transfer validated objects in order. Mounted environments can batch this step."""
+        for bucket in sorted({bucket for bucket, _, _ in uploads}):
+            runner.run(
+                self._compose(
+                    "exec",
+                    "--no-TTY",
+                    "elt-localstack",
+                    "sh",
+                    "-ceu",
+                    'awslocal s3 rb "$1" --force >/dev/null 2>&1 || true; awslocal s3 mb "$1"',
+                    "sh",
+                    f"s3://{bucket}",
+                )
+            )
+        for bucket, key, parts in uploads:
+            with self._s3_input(parts) as upload:
                 runner.run(
                     self._compose(
                         "exec",
@@ -727,10 +689,36 @@ class SourceEnvironment:
                         "s3",
                         "cp",
                         "-",
-                        f"s3://{bucket}/{object_key}",
+                        f"s3://{bucket}/{key}",
                     ),
-                    stdin_path=path,
+                    stdin_path=upload,
                 )
+
+    @contextmanager
+    def _mongo_input(self, path: Path) -> Iterator[Path]:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=self.environment_dir,
+            prefix=".mongo-import-", suffix=".jsonl",
+        ) as output:
+            with path.open(encoding="utf-8") as source:
+                output.writelines(_mongo_lines(source))
+            output.flush()
+            yield Path(output.name)
+
+    @contextmanager
+    def _s3_input(self, parts: list[Path]) -> Iterator[Path]:
+        # ELT-Bench wants one object. Only split taskgen tables need merging.
+        if len(parts) == 1:
+            yield parts[0]
+            return
+        with tempfile.NamedTemporaryFile(
+            dir=self.environment_dir, prefix=".s3-upload-", suffix=".jsonl",
+        ) as output:
+            for part in parts:
+                with part.open("rb") as source:
+                    shutil.copyfileobj(source, output)
+            output.flush()
+            yield Path(output.name)
 
     def stop(
         self,
@@ -776,6 +764,11 @@ class SourceEnvironment:
 
 
 def mongo_import_documents(text: str) -> str:
+    """Return the import representation for callers with an in-memory fixture."""
+    return "".join(_mongo_lines(io.StringIO(text, newline=None)))
+
+
+def _mongo_lines(source: io.TextIOBase) -> Iterator[str]:
     """Re-encode a rendered Mongo jsonl the way ELT-Bench inserts its rows.
 
     ELT-Bench's ``setup/mongo.py`` drops every null-valued field from a record
@@ -786,25 +779,21 @@ def mongo_import_documents(text: str) -> str:
     is false and ``MAX`` orders JSON values. A field that is null in every
     document is kept as JSON null so the column still exists downstream.
     """
-    documents = [json.loads(line) for line in text.splitlines() if line.strip()]
-    keys = {key for document in documents for key in document}
-    all_null = {
-        key for key in keys if all(document.get(key) is None for document in documents)
-    }
-    return "".join(
-        json.dumps(
-            {
-                key: value
-                for key, value in document.items()
-                if value is not None or key in all_null
-            },
-            sort_keys=True,
-            separators=(",", ":"),
-            ensure_ascii=False,
-        )
-        + "\n"
-        for document in documents
-    )
+    # Two passes over a seekable fixture keep only the set of populated
+    # column names and one document live, even for sparse collections.
+    populated = set()
+    for line in source:
+        if line.strip():
+            populated.update(key for key, value in json.loads(line).items() if value is not None)
+    source.seek(0)
+    for line in source:
+        if line.strip():
+            document = json.loads(line)
+            yield json.dumps(
+                {key: value for key, value in document.items()
+                 if value is not None or key not in populated},
+                sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+            ) + "\n"
 
 
 def prepare_source_environment(

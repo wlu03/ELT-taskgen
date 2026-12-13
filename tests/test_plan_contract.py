@@ -161,6 +161,182 @@ def _compiles(task: TaskIR, mart: MartSpec) -> bool:
     return True
 
 
+class ExpressionCacheTests(unittest.TestCase):
+    def test_quoted_names_are_bounded_and_dialect_specific(self):
+        from elt_taskgen import sql_identifiers as ids
+
+        quote = ids.quote_sql_identifier
+        self.assertEqual(quote("mixed name", dialect="duckdb"), '"mixed name"')
+        self.assertEqual(quote("mixed name", dialect="mysql"), "`mixed name`")
+        self.assertEqual(quote("plain"), "plain")
+        self.assertEqual(quote("plain", force=True), '"plain"')
+        before = ids._cached_quote.cache_info()
+        quote("x" * 257, force=True)
+        self.assertEqual(ids._cached_quote.cache_info(), before)
+        with self.assertRaises(ids.SqlIdentifierError):
+            quote("abc\0def")
+        with self.assertRaises(ids.SqlIdentifierError):
+            quote("x", dialect=[])
+
+    def test_column_dependencies_and_measure_flags_follow_text_edits(self):
+        from elt_taskgen.generation import plan_validation as validation
+
+        op = MartOp(kind=MartOpKind.DERIVE, description="Select", details={"select": "a AS k"})
+        self.assertEqual(validation._select_inputs(op), (("k", frozenset({"a"})),))
+        op.details["select"] = "b AS k"
+        self.assertEqual(validation._select_inputs(op), (("k", frozenset({"b"})),))
+        self.assertEqual(validation._measure_facts("SUM(x)"), (True, False, False))
+        self.assertEqual(validation._measure_facts("COUNT(DISTINCT x)"), (True, False, True))
+        self.assertEqual(validation._measure_facts("COUNT(CASE WHEN x THEN 1 END)"), (True, True, False))
+
+    def test_detail_diagnostics_follow_edits_locations_and_caller_mutation(self):
+        from elt_taskgen.generation import plan_validation as validation
+
+        cache = validation._cached_details
+        cache.cache_clear()
+        self.addCleanup(cache.cache_clear)
+        op = MartOp(
+            kind=MartOpKind.CONDITIONAL, description="Choose",
+            details={"select": "CASE WHEN x THEN 1 END AS k"},
+        )
+        first = validation.op_problems(op, loc="one")
+        self.assertIn("one: CASE", first[0])
+        first.clear()
+        self.assertIn("one: CASE", validation.op_problems(op, loc="one")[0])
+        self.assertEqual(cache.cache_info().hits, 1)
+        self.assertIn("two: CASE", validation.op_problems(op, loc="two")[0])
+        op.details["select"] = "CASE WHEN x THEN 1 ELSE 0 END AS k"
+        self.assertEqual(validation.op_problems(op, loc="one"), [])
+        changed = op.model_copy(update={"kind": MartOpKind.WINDOW})
+        self.assertIn("no OVER", validation.op_problems(changed, loc="one")[0])
+        before = cache.cache_info()
+        op.details["description"] = "x" * 4097
+        self.assertEqual(validation.op_problems(op), [])
+        self.assertEqual(cache.cache_info(), before)
+        op.details["sql"] = "SELECT x"
+        self.assertIn("raw SQL", validation.op_problems(op)[0])
+
+    def test_projected_column_claims_follow_partitions_and_kinds(self):
+        from elt_taskgen.generation import plan_validation as validation
+        from elt_taskgen.generation.recipe_plan import _projection_names
+
+        select = "k, value AS x, CASE WHEN k THEN 1 ELSE 0 END AS y"
+        op = MartOp(
+            kind=MartOpKind.EXTREMA, description="Rank", columns=("k", "x", "y"),
+            details={"select": select, "partition_by": "k"},
+        )
+        first = validation._claimed_columns(op)
+        self.assertEqual(set(first), {"x", "y"})
+        first.clear()
+        self.assertEqual(set(validation._claimed_columns(op)), {"x", "y"})
+        op.details["partition_by"] = "value"
+        self.assertEqual(set(validation._claimed_columns(op)), {"k", "y"})
+        changed = op.model_copy(update={"kind": MartOpKind.CONDITIONAL})
+        self.assertEqual(set(validation._claimed_columns(changed)), {"y"})
+        changed.details["select"] = "k AS y"
+        self.assertEqual(validation._claimed_columns(changed), {})
+        self.assertEqual(_projection_names("l.*, x AS y, z, z"), ("y", "z", "z"))
+        invalid = op.model_copy(update={"details": {"select": "bad("}})
+        self.assertEqual(set(validation._claimed_columns(invalid)), {"k", "x", "y"})
+        invalid = invalid.model_copy(update={"columns": ("other",)})
+        self.assertEqual(set(validation._claimed_columns(invalid)), {"other"})
+
+    def test_validation_does_not_share_mutable_trees(self):
+        from elt_taskgen.generation import plan_validation as validation
+
+        sql = "SUM(CASE WHEN amount > 0 THEN amount END)"
+        original = validation._parse_expression(sql)
+        hits = validation._cached_expression.cache_info().hits
+        original.set("this", None)
+        fresh = validation._parse_expression(sql)
+        self.assertIs(fresh.this.parent, fresh)
+        self.assertGreater(validation._cached_expression.cache_info().hits, hits)
+        self.assertEqual(fresh.sql(dialect="duckdb"), sql)
+        before = validation._cached_expression.cache_info()
+        validation._parse_expression("x" * 5000)
+        self.assertEqual(validation._cached_expression.cache_info(), before)
+
+
+class BindingCacheTests(unittest.TestCase):
+    def test_column_definitions_follow_nullability_type_and_name(self):
+        table = demo_task().tables[0]
+        column = table.columns[0]
+        def ddl(**changes):
+            updated = column.model_copy(update=changes)
+            return ref._table_ddl(table.model_copy(update={"columns": (updated,)}))
+
+        baseline = ddl(nullable=True, type=ColumnType.TEXT)
+        self.assertNotIn("NOT NULL", baseline)
+        self.assertIn("NOT NULL", ddl(nullable=False, type=ColumnType.TEXT))
+        self.assertNotEqual(ddl(nullable=True, type=ColumnType.INTEGER), baseline)
+        self.assertIn('"odd""column"', ddl(name='odd"column'))
+        self.assertEqual(ddl(nullable=True, type=ColumnType.TEXT), baseline)
+
+    def test_small_binds_and_column_errors_require_identical_sql_and_ddl(self):
+        from unittest.mock import patch
+
+        from elt_taskgen.reference import duckdb_sandbox
+
+        ref._cached_binding.cache_clear()
+        self.addCleanup(ref._cached_binding.cache_clear)
+        task = demo_task()
+        mart = task.marts[0]
+        sql = "SELECT customer_name FROM customers"
+        bind = ref._duckdb_dry_run_problem
+        with patch.object(
+            duckdb_sandbox, "sandboxed_memory_connection",
+            wraps=duckdb_sandbox.sandboxed_memory_connection,
+        ) as connect:
+            for _ in range(2):
+                self.assertEqual(bind(task, mart, sql), "")
+            self.assertEqual(connect.call_count, 1)
+            # Same SQL, but the referenced column has disappeared.
+            table = task.tables[0].model_copy(update={"columns": task.tables[0].columns[:1]})
+            changed = task.model_copy(update={"tables": (table, *task.tables[1:])})
+            diagnostic = bind(changed, mart, sql)
+            self.assertIn("customer_name", diagnostic)
+            self.assertEqual(bind(changed, mart, sql), diagnostic)
+            renamed = mart.model_copy(update={"name": "different"})
+            self.assertTrue(bind(changed, renamed, sql).startswith("mart 'different':"))
+            self.assertEqual(bind(task, mart, sql), "")
+            self.assertEqual(connect.call_count, 2)
+            self.assertEqual(bind(task, mart, "SELECT customer_id FROM customers"), "")
+            for _ in range(2):
+                self.assertEqual(bind(task, mart, sql + " " * 65536), "")
+            self.assertEqual(connect.call_count, 5)
+        self.assertEqual(ref._cached_binding.cache_info().currsize, 3)
+
+    def test_failures_outside_the_binder_and_large_errors_are_retried(self):
+        from unittest.mock import Mock, patch
+
+        from elt_taskgen.reference import duckdb_sandbox
+
+        ref._cached_binding.cache_clear()
+        self.addCleanup(ref._cached_binding.cache_clear)
+        task = demo_task()
+        sql = "SELECT customer_name FROM customers"
+        for error, at_setup in (
+            (ref.duckdb.BinderException("schema setup"), True),
+            (ref.duckdb.BinderException("x" * 4097), False),
+            (ref.duckdb.OutOfMemoryException("resource limit"), False),
+            (ref.duckdb.InterruptException("cancelled"), False),
+        ):
+            with self.subTest(error=type(error).__name__):
+                con = Mock()
+                con.execute.side_effect = [None] * (0 if at_setup else len(task.tables)) + [error]
+                real_connect = duckdb_sandbox.sandboxed_memory_connection
+                with patch.object(
+                    duckdb_sandbox, "sandboxed_memory_connection", return_value=con
+                ) as connect:
+                    self.assertIn(str(error), ref._duckdb_dry_run_problem(task, task.marts[0], sql))
+                    con.close.assert_called_once()
+                    self.assertEqual(ref._cached_binding.cache_info().currsize, 0)
+                    connect.side_effect = real_connect
+                    self.assertEqual(ref._duckdb_dry_run_problem(task, task.marts[0], sql), "")
+                    self.assertEqual(connect.call_count, 2)
+                ref._cached_binding.cache_clear()
+
+
 class PlanCorpus(unittest.TestCase):
     """The corpus itself has to be big enough for the proof to mean anything."""
 

@@ -84,7 +84,13 @@ class TestHashStabilityRound4(unittest.TestCase):
     """Two new enum members and a new value object must not move identity."""
 
     def test_demo_task_content_hash_unchanged(self):
-        self.assertEqual(demo_task().content_hash(), DEMO_TASK_CONTENT_HASH)
+        from tests.legacy_demo import round_two_demo
+
+        self.assertEqual(round_two_demo().content_hash(), DEMO_TASK_CONTENT_HASH)
+        self.assertEqual(
+            demo_task().content_hash(),
+            "0280b0a48487df9c866928898aa687ab74d045577bf133be280177936699f473",
+        )
 
     def test_a_different_origin_is_a_different_hash(self):
         """Origin is semantic: it participates in the content hash."""

@@ -14,10 +14,12 @@ import os
 import dataclasses
 import random
 import re
+import shutil
 import tempfile
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from itertools import islice
 from pathlib import Path
 
 from elt_taskgen import __version__
@@ -680,7 +682,7 @@ def _generate_table(
     policy: _Policy,
     tspec: TableSpec,
     n: int,
-    generated: dict[str, list[Row]],
+    parent_keys: dict[tuple[str, tuple[str, ...]], list[tuple]],
 ) -> list[Row]:
     task_id = task.task_id
     population = pop.name
@@ -693,18 +695,7 @@ def _generate_table(
         for pos, cname in enumerate(rel.child_columns):
             fk_cols.setdefault(cname, (ri, pos))
 
-    # Parent pools: unique key tuples from ACTUALLY generated parent rows.
-    pools: list[list[tuple]] = []
-    for rel in rels:
-        seen: set[tuple] = set()
-        pool: list[tuple] = []
-        for prow in generated.get(rel.parent_table, []):
-            key = tuple(prow.get(c) for c in rel.parent_columns)
-            if any(v is None for v in key) or key in seen:
-                continue
-            seen.add(key)
-            pool.append(key)
-        pools.append(pool)
+    pools = [parent_keys.get((rel.parent_table, rel.parent_columns), []) for rel in rels]
 
     # Identity columns minted sequentially (see `identity_columns`).
     id_cols = identity_columns(task, tspec, fk_cols)
@@ -748,16 +739,11 @@ def _generate_table(
             # PARENT-FIRST: round r hands every parent one child at value
             # (pi + r) % |domain|, so a short budget starves pairs, not parents.
             dom = len(primary_enum_domain)
-            pairs = [
-                (pi, primary_enum_domain[(pi + r) % dom])
-                for r in range(dom)
-                for pi in range(len(pool))
-            ]
-            covered = min(n, len(pairs))
+            covered = min(n, dom * len(pool))
             for i in range(covered):
-                pi, v = pairs[i]
+                r, pi = divmod(i, len(pool))
                 assign[i] = pool[pi]
-                forced_enum[i] = v
+                forced_enum[i] = primary_enum_domain[(pi + r) % dom]
             start = covered
             eligible = list(range(len(pool)))
         else:
@@ -958,6 +944,18 @@ def _enforce_fk_identity_uniqueness(
         pool = pools[ri]
         if not options:
             return False
+        # Once a full scan fails, the same fixed key components can never
+        # gain a free slot: seen only grows within this key group. Still
+        # consume every original RNG draw and leave the *last* scanned parent
+        # in place for the next relationship's redraw.
+        if exhausted:
+            fixed = tuple(assignments[r][i][p] for r, p in positions if r != ri)
+            if (ri, fixed) in exhausted:
+                for _ in range(_FK_UNIQUE_RANDOM_TRIES):
+                    rng.randrange(len(options))
+                start = rng.randrange(len(options))
+                assignments[ri][i] = pool[options[start - 1]]
+                return False
         for _ in range(_FK_UNIQUE_RANDOM_TRIES):
             assignments[ri][i] = pool[options[rng.randrange(len(options))]]
             key = key_of(i, positions)
@@ -969,6 +967,8 @@ def _enforce_fk_identity_uniqueness(
             key = key_of(i, positions)
             if key is not None and key not in seen:
                 return True
+        fixed = tuple(assignments[r][i][p] for r, p in positions if r != ri)
+        exhausted.add((ri, fixed))
         return False
 
     for group in _fk_only_key_groups(tspec, fk_cols):
@@ -978,6 +978,7 @@ def _enforce_fk_identity_uniqueness(
 
         rng: random.Random | None = None
         seen: set[tuple] = set()
+        exhausted: set[tuple[int, tuple]] = set()
         for i in range(n):
             key = key_of(i, positions)
             if key is None:
@@ -1016,16 +1017,17 @@ def _assert_declared_keys_unique(task: TaskIR, rows: dict[str, list[Row]]) -> No
             (tspec.primary_key, "primary key", False),
             (tspec.business_key, "business key", True),
         ):
-            if not group:
+            if not group or (distinct_only and group == tspec.primary_key):
                 continue
-            seen: dict[tuple, tuple] = {}
+            # Rows are stable during validation. Compare the actual mappings
+            # only on collision, without copying and sorting every cell.
+            seen: dict[tuple, Row] = {}
             for row in table_rows:
-                key = tuple(row.get(c) for c in group)
-                if any(v is None for v in key):
+                key = tuple(map(row.get, group))
+                if None in key:
                     continue
-                identity = tuple(sorted(row.items(), key=lambda kv: kv[0]))
                 if key in seen:
-                    if distinct_only and seen[key] == identity:
+                    if distinct_only and seen[key] == row:
                         continue  # a verbatim duplicate row (stress injection)
                     raise SourceKeyUniquenessError(
                         f"table {tspec.name!r}: {label} {tuple(group)} repeats the "
@@ -1034,7 +1036,7 @@ def _assert_declared_keys_unique(task: TaskIR, rows: dict[str, list[Row]]) -> No
                         + "generated rows — the generator's key invariant is broken; "
                         "refusing to freeze rows that contradict the declared key"
                     )
-                seen[key] = identity
+                seen[key] = row
 
 
 def generate_rows(task: TaskIR, population: PopulationName) -> dict[str, list[Row]]:
@@ -1044,41 +1046,106 @@ def generate_rows(task: TaskIR, population: PopulationName) -> dict[str, list[Ro
     REALIZED (never declared) row count, parents before children. Fails closed on
     an undeclared population, an empty required parent pool, an over-capacity
     FK-only key, or a repeated declared key."""
-    pop = task.population(population)  # KeyError if absent — fail closed
+    return dict(_generated_tables(task, population))
+
+
+def _generated_tables(task: TaskIR, population: PopulationName) -> Iterable[tuple[str, list[Row]]]:
+    """Retain only parent keys needed by later tables, in first-seen order."""
+    pop = task.population(population)
     policy = _POLICIES[population]
-    out: dict[str, list[Row]] = {}
-    for name in _topo_order(task):
+    order = _topo_order(task)
+    position = {name: i for i, name in enumerate(order)}
+    last_use: dict[tuple[str, tuple[str, ...]], int] = {}
+    for rel in task.relationships:
+        # Self-references are handled within the table. In optional cycles
+        # a forward edge has no generated parent pool at its point of use.
+        if position[rel.parent_table] < position[rel.child_table]:
+            key = (rel.parent_table, rel.parent_columns)
+            last_use[key] = max(last_use.get(key, -1), position[rel.child_table])
+
+    parent_keys = {}
+    for i, name in enumerate(order):
         if name in pop.literal_rows:
-            out[name] = [dict(r) for r in pop.literal_rows[name]]
-            continue
-        n = realized_row_count(task.task_id, name, pop.scale.get(name, 0))
-        # A table whose backend rounds integers above 2^53 cannot carry the
-        # boundary values, in keys or in measures.
-        table_policy = (
-            dataclasses.replace(policy, exact_bigint_only=True)
-            if _carried_by_an_inexact_backend(task, name)
-            else policy
-        )
-        out[name] = (
-            _generate_table(task, pop, table_policy, task.table(name), n, out)
-            if n > 0
-            else []
-        )
-    _assert_declared_keys_unique(task, out)
-    return out
+            rows = [dict(r) for r in pop.literal_rows[name]]
+        else:
+            n = realized_row_count(task.task_id, name, pop.scale.get(name, 0))
+            # Some backends round BIGINT values above 2^53.
+            table_policy = (
+                dataclasses.replace(policy, exact_bigint_only=True)
+                if _carried_by_an_inexact_backend(task, name)
+                else policy
+            )
+            rows = (
+                _generate_table(task, pop, table_policy, task.table(name), n, parent_keys)
+                if n > 0
+                else []
+            )
+        _assert_declared_keys_unique(task, {name: rows})
+        for key, last in last_use.items():
+            if i == last:
+                del parent_keys[key]
+            elif name == key[0]:
+                keys = (tuple(map(row.get, key[1])) for row in rows)
+                parent_keys[key] = list(dict.fromkeys(k for k in keys if None not in k))
+        yield name, rows
+        del rows
 
 
 # --- Canonical row artifacts ---
 
+_ROW_BATCH = 2048
+
+
+def _write_jsonl(path: Path, rows: list[Row]) -> tuple[str, dict[str, int | str]]:
+    """Write canonical JSONL and hash both the file and its logical array."""
+    file_hash = hashlib.sha256()
+    logical = hashlib.sha256(b"[")
+    with path.open("wb") as handle:
+        for start in range(0, len(rows), _ROW_BATCH):
+            chunk = rows[start : start + _ROW_BATCH]
+            body = canonical_json(chunk)[1:-1].encode("utf-8")
+            if start:
+                logical.update(b",")
+            logical.update(body)
+            # Each boundary between dicts is exactly b"},{". If the same
+            # bytes occur inside a field, encode records separately.
+            if body.count(b"},{") == len(chunk) - 1 and all(isinstance(r, dict) for r in chunk):
+                encoded = body.replace(b"},{", b"}\n{") + b"\n"
+            else:
+                encoded = ("\n".join(map(canonical_json, chunk)) + "\n").encode("utf-8")
+            handle.write(encoded)
+            file_hash.update(encoded)
+    logical.update(b"]")
+    return file_hash.hexdigest(), {"row_count": len(rows), "sha256": logical.hexdigest()}
+
+
+def _logical_evidence(rows: Iterable[Row]) -> dict[str, int | str]:
+    """Hash the canonical JSON array, preserving commas across chunk boundaries."""
+    digest = hashlib.sha256(b"[")
+    count = 0
+    iterator = iter(rows)
+    while batch := list(islice(iterator, _ROW_BATCH)):
+        if count:
+            digest.update(b",")
+        digest.update(canonical_json(batch)[1:-1].encode("utf-8"))
+        count += len(batch)
+    digest.update(b"]")
+    return {"row_count": count, "sha256": digest.hexdigest()}
+
+
 def write_rows(rows: dict[str, list[Row]], out_dir: Path) -> dict[str, str]:
     """Write <table>.jsonl in canonical generation order; return table -> sha256."""
+    return {table: pair[0] for table, pair in _write_row_files(rows, out_dir).items()}
+
+
+def _write_row_files(
+    rows: dict[str, list[Row]], out_dir: Path
+) -> dict[str, tuple[str, dict[str, int | str]]]:
     out_dir.mkdir(parents=True, exist_ok=True)
-    hashes: dict[str, str] = {}
-    for table in sorted(rows):
-        text = "".join(canonical_json(r) + "\n" for r in rows[table])
-        (out_dir / f"{table}.jsonl").write_text(text, encoding="utf-8")
-        hashes[table] = hashlib.sha256(text.encode("utf-8")).hexdigest()
-    return hashes
+    return {
+        table: _write_jsonl(out_dir / f"{table}.jsonl", rows[table])
+        for table in sorted(rows)
+    }
 
 
 # --- Renderers: one isolated source environment per backend ---
@@ -1109,9 +1176,8 @@ def _sql_literal(value) -> str:
     return f"'{escaped}'"
 
 
-def render_postgres(table: TableSpec, rows: list[Row], out_dir: Path) -> Path:
-    """Deterministic load SQL: DROP + CREATE + batched INSERTs."""
-    out_dir.mkdir(parents=True, exist_ok=True)
+def postgres_load_header(table: TableSpec) -> tuple[str, str]:
+    """The exact DDL preamble and INSERT prefix shared with the trusted reader."""
     cols = [c.name for c in table.columns]
     relation = quote_sql_identifier(table.name, dialect="postgres", force=True)
     lines: list[str] = [
@@ -1135,14 +1201,23 @@ def render_postgres(table: TableSpec, rows: list[Row], out_dir: Path) -> Path:
     col_list = ", ".join(
         quote_sql_identifier(c, dialect="postgres", force=True) for c in cols
     )
-    for start in range(0, len(rows), _POSTGRES_INSERT_BATCH):
-        batch = rows[start : start + _POSTGRES_INSERT_BATCH]
-        values = ",\n".join(
-            "(" + ", ".join(_sql_literal(r.get(c)) for c in cols) + ")" for r in batch
-        )
-        lines.append(f"INSERT INTO {relation} ({col_list}) VALUES\n{values};")
+    return "\n".join(lines) + "\n", f"INSERT INTO {relation} ({col_list}) VALUES\n"
+
+
+def render_postgres(table: TableSpec, rows: list[Row], out_dir: Path) -> Path:
+    """Deterministic load SQL: DROP + CREATE + batched INSERTs."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cols = [c.name for c in table.columns]
+    preamble, insert = postgres_load_header(table)
     path = out_dir / f"{table.name}.sql"
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    with path.open("w", encoding="utf-8", newline="\n") as fh:
+        fh.write(preamble)
+        for start in range(0, len(rows), _POSTGRES_INSERT_BATCH):
+            batch = rows[start : start + _POSTGRES_INSERT_BATCH]
+            values = ",\n".join(
+                "(" + ", ".join(_sql_literal(r.get(c)) for c in cols) + ")" for r in batch
+            )
+            fh.write(f"{insert}{values};\n")
     return path
 
 
@@ -1150,7 +1225,7 @@ def render_mongodb(table: TableSpec, rows: list[Row], out_dir: Path) -> Path:
     """One canonical-JSON document per line."""
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / f"{table.name}.jsonl"
-    path.write_text("".join(canonical_json(r) + "\n" for r in rows), encoding="utf-8")
+    _write_jsonl(path, rows)
     return path
 
 
@@ -1162,15 +1237,15 @@ def render_rest(table: TableSpec, rows: list[Row], out_dir: Path, *, page_size: 
         raise ValueError(f"page_size must be positive, got {page_size}")
     tdir = out_dir / table.name
     tdir.mkdir(parents=True, exist_ok=True)
-    pages = [rows[i : i + page_size] for i in range(0, len(rows), page_size)]
+    starts = range(0, len(rows), page_size)
     names: list[str] = []
-    for k, page in enumerate(pages, start=1):
+    for k, start in enumerate(starts, start=1):
         fname = f"page_{k:04d}.json"
         payload = {
-            "data": page,
+            "data": rows[start : start + page_size],
             "page": k,
             "page_size": page_size,
-            "total_pages": len(pages),
+            "total_pages": len(starts),
             "total_rows": len(rows),
         }
         (tdir / fname).write_text(canonical_json(payload) + "\n", encoding="utf-8")
@@ -1189,11 +1264,8 @@ def render_s3(table: TableSpec, rows: list[Row], out_dir: Path) -> Path:
     """Object-store jsonl layout: <table>/part-00000.jsonl ... (fixed chunking)."""
     tdir = out_dir / table.name
     tdir.mkdir(parents=True, exist_ok=True)
-    chunks = [rows[i : i + _S3_PART_ROWS] for i in range(0, len(rows), _S3_PART_ROWS)] or [[]]
-    for k, chunk in enumerate(chunks):
-        (tdir / f"part-{k:05d}.jsonl").write_text(
-            "".join(canonical_json(r) + "\n" for r in chunk), encoding="utf-8"
-        )
+    for k, start in enumerate(range(0, max(1, len(rows)), _S3_PART_ROWS)):
+        _write_jsonl(tdir / f"part-{k:05d}.jsonl", rows[start : start + _S3_PART_ROWS])
     return tdir
 
 
@@ -1240,26 +1312,36 @@ def render_population(
 ) -> dict[str, Path]:
     """Dispatch every table to its backend renderer under out_dir/<backend>/;
     returns table -> rendered artifact path."""
-    out: dict[str, Path] = {}
-    for tspec in task.tables:
-        assignment = task.backend_for(tspec.name)
-        table_rows = rows.get(tspec.name, [])
-        bdir = out_dir / assignment.backend.value
-        if assignment.backend is Backend.POSTGRES:
-            path = render_postgres(tspec, table_rows, bdir)
-        elif assignment.backend is Backend.MONGODB:
-            path = render_mongodb(tspec, table_rows, bdir)
-        elif assignment.backend is Backend.REST:
-            page_size = int(assignment.options.get("page_size", "100"))
-            path = render_rest(tspec, table_rows, bdir, page_size=page_size)
-        elif assignment.backend is Backend.S3:
-            path = render_s3(tspec, table_rows, bdir)
-        elif assignment.backend is Backend.FILES:
-            path = render_files(tspec, table_rows, bdir)
-        else:  # pragma: no cover — Backend is a closed enum
-            raise ValueError(f"unknown backend {assignment.backend!r}")
-        out[tspec.name] = path
-    return out
+    return {
+        t.name: _render_table(task, t, rows.get(t.name, []), out_dir)
+        for t in task.tables
+    }
+
+
+def _render_table(
+    task: TaskIR, tspec: TableSpec, table_rows: list[Row], out_dir: Path, *, frozen: Path | None = None,
+) -> Path:
+    assignment = task.backend_for(tspec.name)
+    bdir = out_dir / assignment.backend.value
+    if assignment.backend is Backend.POSTGRES:
+        path = render_postgres(tspec, table_rows, bdir)
+    elif assignment.backend is Backend.MONGODB:
+        if frozen is None:
+            return render_mongodb(tspec, table_rows, bdir)
+        # These are independent files with identical canonical JSONL bytes.
+        bdir.mkdir(parents=True, exist_ok=True)
+        path = bdir / frozen.name
+        shutil.copyfile(frozen, path)
+    elif assignment.backend is Backend.REST:
+        page_size = int(assignment.options.get("page_size", "100"))
+        path = render_rest(tspec, table_rows, bdir, page_size=page_size)
+    elif assignment.backend is Backend.S3:
+        path = render_s3(tspec, table_rows, bdir)
+    elif assignment.backend is Backend.FILES:
+        path = render_files(tspec, table_rows, bdir)
+    else:  # pragma: no cover — Backend is a closed enum
+        raise ValueError(f"unknown backend {assignment.backend!r}")
+    return path
 
 
 # --- Materialization: what is on disk must be certifiable as the IR's derivation ---
@@ -1272,7 +1354,8 @@ POPULATION_RENDERED_DIR = "rendered"
 
 def _file_sha256(path: Path) -> str:
     """SHA-256 of one generated file's exact bytes."""
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    with path.open("rb") as fh:
+        return hashlib.file_digest(fh, "sha256").hexdigest()
 
 
 def _population_data_hashes(pop_dir: Path) -> dict[str, str]:
@@ -1308,20 +1391,11 @@ def _generator_implementation_sha256() -> str:
 def _write_population_manifest(
     task: TaskIR,
     population: PopulationName,
-    rows: dict[str, list[Row]],
+    logical_rows: dict[str, dict[str, int | str]],
     pop_dir: Path,
 ) -> None:
     """Atomically persist deterministic, non-recursive materialization evidence."""
     spec = task.population(population)
-    logical_rows = {
-        table: {
-            "row_count": len(rows[table]),
-            "sha256": hashlib.sha256(
-                canonical_json(rows[table]).encode("utf-8")
-            ).hexdigest(),
-        }
-        for table in sorted(rows)
-    }
     manifest = {
         "schema_version": POPULATION_MANIFEST_SCHEMA_VERSION,
         "task_id": task.task_id,
@@ -1370,11 +1444,32 @@ def materialize_population(
     rendered/<backend>/... and a durable materialization manifest; returns
     table -> sha256 of the rows jsonl. Being deterministic is what lets
     `cli.run_generate` re-derive it every run."""
-    rows = generate_rows(task, population)
-    hashes = write_rows(rows, pop_dir / POPULATION_ROWS_DIR)
-    render_population(task, population, rows, pop_dir / POPULATION_RENDERED_DIR)
-    _write_population_manifest(task, population, rows, pop_dir)
-    return hashes
+    row_dir = pop_dir / POPULATION_ROWS_DIR
+    rendered = pop_dir / POPULATION_RENDERED_DIR
+    if row_dir.exists() or rendered.exists():
+        # Preserve in-place behavior for callers that have an existing tree.
+        # Do not modify those files if generation later rejects the input.
+        rows = generate_rows(task, population)
+        evidence = _write_row_files(rows, row_dir)
+        render_population(task, population, rows, rendered)
+    else:
+        evidence = {}
+        pop_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=pop_dir) as temp:
+            staging = Path(temp)
+            (staging / POPULATION_ROWS_DIR).mkdir()
+            (staging / POPULATION_RENDERED_DIR).mkdir()
+            for name, table_rows in _generated_tables(task, population):
+                frozen = staging / POPULATION_ROWS_DIR / f"{name}.jsonl"
+                evidence[name] = _write_jsonl(frozen, table_rows)
+                _render_table(task, task.table(name), table_rows, staging / POPULATION_RENDERED_DIR,
+                              frozen=frozen)
+                del table_rows
+            os.replace(staging / POPULATION_ROWS_DIR, row_dir)
+            os.replace(staging / POPULATION_RENDERED_DIR, rendered)
+    logical = {name: data for name, (_, data) in evidence.items()}
+    _write_population_manifest(task, population, logical, pop_dir)
+    return {name: evidence[name][0] for name in sorted(evidence)}
 
 
 def verify_population_manifest(
@@ -1435,18 +1530,10 @@ def verify_population_manifest(
     for table in sorted(expected_tables):
         rows_path = Path(pop_dir) / POPULATION_ROWS_DIR / f"{table}.jsonl"
         try:
-            rows = [
-                json.loads(line)
-                for line in rows_path.read_text(encoding="utf-8").splitlines()
-            ]
+            with rows_path.open(encoding="utf-8") as fh:
+                observed = _logical_evidence(map(json.loads, fh))
         except (OSError, UnicodeError, json.JSONDecodeError) as exc:
             raise ValueError(f"logical rows for table {table!r} are invalid: {exc}") from exc
-        observed = {
-            "row_count": len(rows),
-            "sha256": hashlib.sha256(
-                canonical_json(rows).encode("utf-8")
-            ).hexdigest(),
-        }
         if logical.get(table) != observed:
             raise ValueError(f"logical rows evidence for table {table!r} changed")
     return manifest

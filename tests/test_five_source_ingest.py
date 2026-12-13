@@ -1094,7 +1094,8 @@ class FiveSourceManifestTests(unittest.TestCase):
             return self._semantic_dbt_source(entry, paths, catalog)
 
         def crash_on_record(directory, destination, payload, *, conflict):
-            if directory == store and destination.suffix == ".json":
+            # Engine resolves the workspace (e.g. /var -> /private/var on macOS).
+            if directory.resolve() == store.resolve() and destination.suffix == ".json":
                 intended[destination] = payload
                 raise RuntimeError("crash before provenance record")
             return publish(directory, destination, payload, conflict=conflict)
@@ -1533,6 +1534,74 @@ class FiveSourceManifestTests(unittest.TestCase):
             self.assertIsNotNone(
                 load_current(self.workspace / "tasks" / task.task_id)
             )
+
+    def test_best_effort_reuses_private_snapshots_but_rechecks_live_inputs(self) -> None:
+        self._write_manifest(self._batch_manifest_doc({o: 2 for o in ingest_mod.FIVE_ORIGINS}))
+        with (
+            self._batch_builders(),
+            mock.patch.object(
+                ingest_mod, "_copy_regular_snapshot", wraps=ingest_mod._copy_regular_snapshot
+            ) as copy,
+            mock.patch.object(ingest_mod, "_artifact_digest", wraps=ingest_mod._artifact_digest) as digest,
+        ):
+            _, result = ingest_mod.ingest_selected_sources(
+                self.manifest, workspace=self.workspace, candidate_count=10, seed=0,
+                dry_run=True, continue_on_candidate_error=True,
+            )
+        self.assertEqual(len(result.tasks), 10)
+        for path in (self.synsql_tables, self.schemapile_source, self.schemapile_index):
+            snapshots = [dst for (src, dst), _ in copy.call_args_list if src == path]
+            self.assertEqual(len(snapshots), 1)
+            self.assertFalse(snapshots[0].exists())
+            # One prebuild and two independent post-build verifications.
+            self.assertEqual(sum(src == path for (src, _), _ in digest.call_args_list), 3)
+
+    def test_shared_schema_reader_keeps_first_match_and_isolates_bad_tail(self):
+        self._write_manifest(self._batch_manifest_doc({o: 2 for o in ingest_mod.FIVE_ORIGINS}))
+        entries = ingest_mod.load_five_source_batch_manifest(self.manifest).sources.schemapile
+        one, two = entries
+        path = self.schemapile_source
+        path.write_text(
+            '{"%s":{"x":1},"%s":{"x":2},"%s":{"x":3}}'
+            % (one.selector, one.selector, two.selector)
+        )
+        batch = ingest_mod._DraftBatch(self.root, entries)
+        with mock.patch.object(
+            schemapile_adapter, "stream_records", wraps=schemapile_adapter.stream_records
+        ) as stream:
+            self.assertEqual(batch.schemapile_record(path, one), {"x": 1})
+            self.assertEqual(batch.schemapile_record(path, two), {"x": 3})
+            stream.assert_called_once()
+        path.write_text('{"%s":{"changed":true},' % one.selector)
+        next_batch = ingest_mod._DraftBatch(self.root, entries)
+        self.assertEqual(next_batch.schemapile_record(path, one), {"changed": True})
+        with self.assertRaises(schemapile_adapter.SchemaPileFormatError):
+            next_batch.schemapile_record(path, two)
+
+    def test_extra_tasks_are_revalidated_on_content_change_and_directory_rename(self):
+        task = demo_task()
+        path = self.workspace / "tasks" / task.task_id / "task_ir.json"
+        path.parent.mkdir(parents=True)
+        data = task.model_dump_json()
+        path.write_text(data)
+        cache = {}
+
+        def inspect():
+            return ingest_mod._stored_tasks(self.workspace, needed=set(), verified_extras=cache)
+
+        with mock.patch.object(ingest_mod, "task_from_json", wraps=ingest_mod.task_from_json) as load:
+            self.assertEqual(inspect(), {})
+            self.assertEqual(inspect(), {})
+            self.assertEqual(load.call_count, 1)
+            self.assertIn(task.task_id, ingest_mod._stored_tasks(self.workspace))
+            self.assertEqual(load.call_count, 2)
+        path.write_text("!" + data[1:])
+        with self.assertRaisesRegex(ingest_mod.FiveSourceIngestError, "cannot read stored task"):
+            inspect()
+        path.write_text(data)
+        path.parent.rename(path.parent.with_name("wrong_task"))
+        with self.assertRaisesRegex(ingest_mod.FiveSourceIngestError, "contains task"):
+            inspect()
 
     def test_v2_reuses_common_hashes_within_each_phase(self) -> None:
         self._write_manifest(self._batch_manifest_doc())

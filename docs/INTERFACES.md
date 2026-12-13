@@ -63,7 +63,7 @@ checks snapshots captured before the extraction across 30 recipe/shape cases.
 (`gates.VARIANT_GATE_NAMES`: **15** for `extract_load`, **16** for
 `transform`). Compute these counts from the code. The roster is also
 self-describing at runtime: `gates.SCORER_VERSION`
-(manually bumped, currently `1.2.0`) and the derived `gates.ROSTER_DIGEST` are
+(manually bumped, currently `1.4.0`) and the derived `gates.ROSTER_DIGEST` are
 stamped into every `AcceptanceReport`, and
 `variant_battery.roster_staleness(payload, variant)` turns a battery recorded
 under an older roster or scorer into a named refusal rather than a silent pass.
@@ -1976,7 +1976,7 @@ that keeps full reward everywhere remains `POPULATION` regardless of role.
 ### `verification/gates.py`
 
 ```python
-SCORER_VERSION: str = "1.3.0"    # MANUAL, semantic: bumped when a gate's meaning moves
+SCORER_VERSION: str = "1.4.0"    # MANUAL, semantic: bumped when a gate's meaning moves
 ROSTER_DIGEST: str               # DERIVED: 16-hex sha256 prefix of the whole roster
 def roster_digest() -> str       # so a forgotten bump is still caught
 GRADED_POPULATIONS: tuple[PopulationName, ...]        # every population but 'development'

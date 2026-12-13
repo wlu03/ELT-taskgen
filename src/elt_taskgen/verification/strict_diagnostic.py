@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import datetime
 import decimal
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -437,47 +437,21 @@ def strict_coerce_value(raw: Any, col: ColumnSpec, *, table: str) -> Any:
     return solution_mod.coerce_value(raw, col, table=table)
 
 
-def _strict_sql_literal(value: Any) -> str:
-    """Literal spelling for strict-coerced cells; Decimal stays fixed-point."""
-    if isinstance(value, decimal.Decimal):
-        return format(value, "f")  # exact digits, no exponent, no float parse
-    return solution_mod._sql_literal(value)
+def _decimal_text(raw: Any, col: ColumnSpec, table: str) -> str | None:
+    value = strict_coerce_value(raw, col, table=table)
+    return None if value is None else format(value, "f")
 
 
 def _strict_insert_rows(
-    con: duckdb.DuckDBPyConnection, table: TableSpec, rows: list[dict[str, Any]]
+    con: duckdb.DuckDBPyConnection, table: TableSpec, rows: Iterable[dict[str, Any]]
 ) -> int:
-    """`_insert_rows` with strict coercion + literals; same batching."""
-    if not rows:
-        return 0
-    quoted = ", ".join(
-        quote_sql_identifier(c.name, force=True) for c in table.columns
-    )
-    relation = quote_sql_identifier(table.name, force=True)
-    prefix = f"INSERT INTO {relation} ({quoted}) VALUES "
-    inserted = 0
-    batch_rows = solution_mod._INSERT_BATCH_ROWS
-    for start in range(0, len(rows), batch_rows):
-        batch = rows[start:start + batch_rows]
-        values = ", ".join(
-            "("
-            + ", ".join(
-                _strict_sql_literal(
-                    strict_coerce_value(row.get(c.name), c, table=table.name)
-                )
-                for c in table.columns
-            )
-            + ")"
-            for row in batch
-        )
-        con.execute(prefix + values)
-        inserted += len(batch)
-    return inserted
+    """Use the common batched writer with validated, fixed-point DECIMAL text."""
+    return solution_mod._insert_rows(con, table, rows, decimal_text=_decimal_text)
 
 
 def _staged_postgres_rows(
-    con: duckdb.DuckDBPyConnection, table: TableSpec, artifact: Path
-) -> list[dict[str, Any]]:
+    con: duckdb.DuckDBPyConnection, table: TableSpec, artifact: Path, *, stream: bool = False
+) -> Iterable[dict[str, Any]]:
     """Stage PostgreSQL insert literals as exact text rows.
 
     An all-text staging table prevents database casts from rounding decimal literals
@@ -495,10 +469,21 @@ def _staged_postgres_rows(
         quoted = ", ".join(
             quote_sql_identifier(name, force=True) for name in names
         )
-        fetched = con.execute(f"SELECT {quoted} FROM {relation}").fetchall()
-        return [dict(zip(names, row)) for row in fetched]
+        # Materialize the SELECT inside DuckDB. The result owns its rows
+        # after DROP, so the strict table can immediately reuse this name.
+        staged = con.sql(f"SELECT {quoted} FROM {relation}").execute()
     finally:
         con.execute(f"DROP TABLE IF EXISTS {relation}")
+
+    def rows():
+        try:
+            while batch := staged.fetchmany(solution_mod._INSERT_BATCH_ROWS):
+                for row in batch:
+                    yield dict(zip(names, row, strict=True))
+        finally:
+            staged.close()
+
+    return rows() if stream else list(rows())
 
 
 def load_sources_duckdb_strict(
@@ -516,7 +501,7 @@ def load_sources_duckdb_strict(
         backend = task.backend_for(table.name).backend
         artifact = solution_mod.find_rendered_artifact(task, rendered_dir, table.name)
         if backend is Backend.POSTGRES:
-            staged = _staged_postgres_rows(con, table, artifact)
+            staged = _staged_postgres_rows(con, table, artifact, stream=True)
             create_strict_table(con, table)
             _strict_insert_rows(con, table, staged)
             relation = quote_sql_identifier(table.name, force=True)
@@ -527,13 +512,13 @@ def load_sources_duckdb_strict(
             continue
         create_strict_table(con, table)
         if backend is Backend.MONGODB:
-            _strict_insert_rows(con, table, solution_mod._read_jsonl(artifact))
+            _strict_insert_rows(con, table, solution_mod._iter_jsonl(artifact))
         elif backend is Backend.REST:
-            _strict_insert_rows(con, table, solution_mod._read_rest(artifact))
+            _strict_insert_rows(con, table, solution_mod._iter_rest(artifact))
         elif backend is Backend.S3:
-            _strict_insert_rows(con, table, solution_mod._read_s3(artifact))
+            _strict_insert_rows(con, table, solution_mod._iter_s3(artifact))
         elif backend is Backend.FILES:
-            _strict_insert_rows(con, table, solution_mod._read_csv(artifact))
+            _strict_insert_rows(con, table, solution_mod._iter_csv(artifact))
         else:  # pragma: no cover
             raise ValueError(f"unknown backend {backend!r}")
         relation = quote_sql_identifier(table.name, force=True)

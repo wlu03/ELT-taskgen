@@ -913,7 +913,7 @@ class SpecimenPoolTest(unittest.TestCase):
         ),
         "ambiguity-spend-contradicts-scope": (
             "whether or not it is in scope",
-            ("keep only orders with status = 'completed'",
+            ("only orders with status = 'completed' are in scope",
              "total_spend = sum of item totals of the orders in scope"),
         ),
     }
@@ -990,6 +990,25 @@ class SpecimenPoolTest(unittest.TestCase):
                        "belong to no customer"):
             self.assertIn(phrase, clean_view, phrase)
 
+    def test_scope_omissions_reach_the_public_model_at_every_wording(self):
+        from elt_taskgen.specification import source_data_model
+
+        rules = {
+            "ambiguity-no-filter": "status = 'completed'",
+            "ambiguity-no-dedupe": "records with the same order_id, customer_id count once",
+        }
+        specimens = {s.name: s for s in metrology_mod.ambiguity_specimens()}
+        for name, removed in rules.items():
+            for task in specimens[name].variants:
+                view = _critic_view(task).lower()
+                # The original private scope is still executable.
+                original = source_data_model(task)["models"][0]["description"].lower()
+                self.assertIn(removed, original)
+                self.assertNotIn(removed, view)
+                for other, kept in rules.items():
+                    if name != other:
+                        self.assertIn(kept, view)
+
     def test_ambiguity_contradictions_leave_both_halves_on_screen(self):
         """A CONTRADICTION specimen is unresolvable BY CONSTRUCTION.
 
@@ -1010,7 +1029,8 @@ class SpecimenPoolTest(unittest.TestCase):
         clean_view = _critic_view(metrology_mod.clean_specimens()[0].task).lower()
         for name, (rewritten, rules) in self._CONTRADICTIONS.items():
             view = _critic_view(by_name[name].task).lower()
-            prose, schema = view.split("mart output schemas:", 1)
+            _, internal = view.split("internal authoring specification", 1)
+            prose, schema = internal.split("mart output schemas:", 1)
             # Half one: the rewritten column description, in the MART block,
             # and it is NOT something the clean fixture ever says.
             self.assertIn(rewritten, schema, name)
@@ -3031,6 +3051,13 @@ class _RecordingStubProvider:
         self.calls.append(name)
         if name == "semantic_author":
             return "Solver-visible prose recorded by the stub."
+        if name == "public_model_author":
+            if self.calls.count(name) == 1:
+                # Record the public document exactly as supplied in the author prompt.
+                return prompt.split("\nOUTPUT REQUIREMENTS:\n", 1)[1]
+            return json.dumps({
+                "semantic_issues": [], "business_language": 5, "concise_output_spec": 5,
+            })
         if name.startswith("independent"):
             return "{}"
         return json.dumps({"findings": []})
@@ -3101,8 +3128,9 @@ class RecordTranscriptsAdmissionGateTest(unittest.TestCase):
             rc, stub, printed = self._run(self._args(workspace))
         self.assertEqual(rc, 0, printed)
         self.assertEqual(
-            stub.calls[:5],
-            ["semantic_author", "ambiguity_critic", "population_adversary",
+            stub.calls[:7],
+            ["semantic_author", "public_model_author", "public_model_author",
+             "ambiguity_critic", "population_adversary",
              "shortcut_attacker", "feasibility_reviewer"],
         )
         self.assertEqual(

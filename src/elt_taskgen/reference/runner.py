@@ -23,7 +23,7 @@ from elt_taskgen.reference.duckdb_sandbox import (
 )
 from elt_taskgen.reference.solution import (
     _insert_rows,
-    _read_jsonl,
+    _iter_jsonl,
     build_reference,
     create_table,
     execute_mart,
@@ -133,7 +133,21 @@ def _frozen_content_divergences(
         frozen_rel = quote_sql_identifier(frozen_name, force=True)
         create_table(con, frozen_spec)
         try:
-            _insert_rows(con, frozen_spec, _read_jsonl(path))
+            _insert_rows(con, frozen_spec, _iter_jsonl(path))
+            # The renderer normally preserves row order. Exact positional
+            # equality proves multiset equality without sorting both sides
+            # twice. A ROW of all NULLs is distinct from the NULL padding of
+            # a missing row. Reordered or changed data still uses EXCEPT ALL.
+            columns = ", ".join(
+                quote_sql_identifier(c.name, force=True) for c in table.columns
+            )
+            unequal = con.execute(
+                f"SELECT 1 FROM (SELECT row({columns}) AS v FROM {loaded_rel}) a "
+                f"POSITIONAL JOIN (SELECT row({columns}) AS v FROM {frozen_rel}) b "
+                "WHERE a.v IS DISTINCT FROM b.v LIMIT 1"
+            ).fetchone()
+            if unequal is None:
+                continue
             diff = (
                 f"(SELECT * FROM {loaded_rel} EXCEPT ALL SELECT * FROM {frozen_rel}) "
                 f"UNION ALL "
@@ -166,7 +180,7 @@ def open_reference_connection() -> duckdb.DuckDBPyConnection:
 
     An active interruptible scope supplies its memory limit and registration.
     """
-    con = duckdb.connect(":memory:")
+    con = duckdb.connect(":memory:", config={"threads": 1})
     _pin_session(con)
     memory_limit_mb = current_scope_memory_limit_mb()
     if memory_limit_mb is not None:

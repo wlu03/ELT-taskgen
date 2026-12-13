@@ -3,7 +3,52 @@
 The live runner requires an attested Linux Docker host and a dedicated Snowflake
 benchmark environment. Use a fresh evaluation directory with the frozen
 `inputs`, `private`, `readiness.json`, and `source_canary` from the prepared roster.
-SWE-agent reads `ANTHROPIC_API_KEY` on the host.
+SWE-agent reads `ANTHROPIC_API_KEY` on the host. Install the pinned
+connector with `uv sync --frozen --extra runtime-snowflake` for live runs.
+The offline checks below use the base `uv sync --frozen` installation.
+
+## Check the scoped solver workspace
+
+Use `--agent swe` explicitly. The current isolation checks qualify only
+this worker. Keep the reference, private artifacts, evaluation notes and
+run history outside the solver mount. The [SWE prompt](swe_worker.py)
+uses the native tool footer and the scoped job helper. The worker uses
+the assigned key file for Snowflake and masks credentials in tool output.
+
+Run these checks from the ELT-taskgen root with the sibling ELT-Bench
+checkout and the frozen public roster. They use synthetic credentials
+and temporary workspaces. They do not contact a warehouse or a model.
+
+```bash
+.venv/bin/python -m unittest discover -s tests -p test_scoped_agent_startup.py
+inputs=runs/new50_population_ablation_20261119/elt_bench_swe_opus47/inputs
+.venv/bin/python benchmarks/scoped_startup.py "$inputs" \
+  --reference benchmarks/results/scoped-startup.json
+```
+
+The [input check](../../benchmarks/results/scoped-startup.json) stages
+all 50 tasks with their 623 stream schemas and 210 model definitions.
+It checks that shared instructions, field references and helpers agree,
+and compares the task content with the release. The copies omit the
+maintainer index, old catalog row counts and grading language. They keep
+the destination requirement and the task-specific business rules.
+The installer prepares these notes before invoking the SWE runner. The audit
+also checks that the runner copies the installed instructions verbatim.
+
+In the solver workspace, `python /workspace/sync_jobs.py trigger` starts
+a job for each active connection without one. Use `--retry-failed` after
+repairing a terminal failure. This leaves successful and pending jobs
+alone. `python /workspace/sync_jobs.py status` checks the latest sync per
+active connection. Exit 0 confirms all succeeded, 1 indicates an error
+and 2 means there are pending or unstarted jobs. Use fresh connections
+per attempt. The installer removes the older unscoped checker.
+
+## Qualify the runtime
+
+The qualification record covers the installer, worker, shared agent
+helpers and released inputs. After changing those files, run the
+model-free reference canary again before any paid run. A passing offline
+check alone cannot qualify the live environment.
 
 Configure the following before running the preflight:
 

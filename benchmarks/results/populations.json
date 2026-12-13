@@ -1,0 +1,85 @@
+{
+  "benchmark": "population",
+  "cases": 250,
+  "verified_sha256": "8744a5433bb1c7db33a65ff4b40e121e8d5e18240ef486b3a86612eaad989b9c",
+  "tasks": 50,
+  "tables": 4620,
+  "marts": 1185,
+  "rows": 5200211,
+  "output_rows": 781077,
+  "metrics": {
+    "staged_bytes": {
+      "before": 776873832,
+      "after": 776873832,
+      "factor": 1.0,
+      "reduction_pct": 0.0
+    },
+    "peak_rss_bytes": {
+      "before": 918126592,
+      "after": 695615488,
+      "factor": 1.3198765810113762,
+      "reduction_pct": 24.235340304793173
+    },
+    "generate_wall_s": {
+      "before": 27.765817816602066,
+      "after": 13.683100790134631,
+      "factor": 2.0292050933821173,
+      "reduction_pct": 50.71961906357727
+    },
+    "render_wall_s": {
+      "before": 10.90077858895529,
+      "after": 7.8365495019825175,
+      "factor": 1.3910176393574205,
+      "reduction_pct": 28.11018554286995
+    },
+    "load_wall_s": {
+      "before": 165.15470378403552,
+      "after": 27.07088925514836,
+      "factor": 6.100822999474474,
+      "reduction_pct": 83.608768848299
+    },
+    "query_wall_s": {
+      "before": 5.138403739081696,
+      "after": 4.313066566479392,
+      "factor": 1.1913573926766443,
+      "reduction_pct": 16.06213163681456
+    },
+    "wall_s": {
+      "before": 209.10543777456041,
+      "after": 52.9036061137449,
+      "factor": 3.9525743731906524,
+      "reduction_pct": 74.7000333053122
+    },
+    "generate_cpu_s": {
+      "before": 27.612449000000222,
+      "after": 13.647762999999996,
+      "factor": 2.0232216078195546,
+      "reduction_pct": 50.573877021919046
+    },
+    "render_cpu_s": {
+      "before": 10.689687000000225,
+      "after": 7.7163609999999405,
+      "factor": 1.3853274879182438,
+      "reduction_pct": 27.814902344663807
+    },
+    "load_cpu_s": {
+      "before": 164.01784100000015,
+      "after": 26.959564000000025,
+      "factor": 6.0838462001833555,
+      "reduction_pct": 83.5630295852998
+    },
+    "query_cpu_s": {
+      "before": 5.039010000000754,
+      "after": 4.303272999999848,
+      "factor": 1.1709714907701492,
+      "reduction_pct": 14.600824368294486
+    },
+    "cpu_s": {
+      "before": 207.66298600000013,
+      "after": 52.62696099999981,
+      "factor": 3.9459429549808296,
+      "reduction_pct": 74.65751503736936
+    }
+  },
+  "runs": 3
+}

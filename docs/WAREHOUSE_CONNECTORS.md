@@ -26,9 +26,10 @@ Pin sources: Airbyte's official, immutable registry snapshot
 [`604ae703`](https://github.com/airbytehq/airbyte/tree/604ae703c2671da50439d00857828ea635ad5618),
 including its Snowflake, Databricks, and Redshift destination metadata.
 
-The built-in source connectors are pinned from that same snapshot: Files
-`0.6.0`, MongoDB v2 `2.0.7`, Postgres `3.8.5`, and S3 `4.15.20`. Those exact
-versions are harness-owned metadata, not public `config.yaml` keys. Bootstrap
+The harness pins Files `0.6.0`, MongoDB v2 `1.5.19`, Postgres `3.8.5`, and
+S3 `4.15.20` in [the connector contracts](../src/elt_taskgen/destinations.py).
+MongoDB uses the last single-database configuration supported by the pinned
+Terraform provider. Source versions stay out of public `config.yaml`. Bootstrap
 derives the required connectors from the source sections that are present and
 checks the live source and destination image tags before solver resources are
 created. This preserves original ELT-Bench's public config shape without
@@ -103,10 +104,10 @@ connector-pin drift, non-destination namespaces, and unsupported sync modes
 are refused before Terraform runs.
 
 Private source mappings use the pinned connector JSON contract: Files `0.6.0`
-emits `provider.storage = "HTTPS"`; MongoDB v2
-`2.0.7` emits `cluster_type = "SELF_MANAGED_REPLICA_SET"` plus a `databases`
-array; Postgres `3.8.5` explicitly selects no tunnel, disabled TLS for the
-benchmark-owned container, and Standard replication; S3 `4.15.20` declares
+emits `provider.storage = "HTTPS"`. MongoDB v2 `1.5.19` emits
+`cluster_type = "SELF_MANAGED_REPLICA_SET"` with a single `database` and
+`schema_enforced = true`. Postgres `3.8.5` explicitly selects no tunnel, disabled TLS for the
+benchmark-owned container, and Standard replication. S3 `4.15.20` declares
 record transfer and per-table streams with `format.filetype = "jsonl"`.
 
 The public provider seed is pinned to the same version as original ELT-Bench:

@@ -141,6 +141,8 @@ def _reachable(plan: MartPlan) -> tuple[set[str], str]:
 
 def certifies_global_baseline(plan: MartPlan) -> bool:
     """Require constant-grain AVG feeding a cross join and downstream condition."""
+    if not any(o.kind is MartOpKind.JOIN and o.join_type is JoinType.CROSS for o in plan.ops):
+        return False
     reachable, _ = _reachable(plan)
     bindings = {o.details.get("name"): o for o in plan.ops if o.details.get("name")}
     try:
@@ -184,6 +186,8 @@ def certifies_global_baseline(plan: MartPlan) -> bool:
 
 
 def certifies_multiple_extrema(plan: MartPlan) -> bool:
+    if sum(o.kind is MartOpKind.EXTREMA for o in plan.ops) < 2:
+        return False
     reachable, final_select = _reachable(plan)
     try:
         final_names = {c.name for c in parse_one("SELECT " + final_select, read="duckdb").find_all(exp.Column)}

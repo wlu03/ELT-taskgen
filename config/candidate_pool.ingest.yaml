@@ -5,12 +5,12 @@ generator:
   name: elt-taskgen-five-source
   version: 0.2.0
   digest_kind: sha256-generator-tree-v1
-  sha256: 2f56d9a3da72630f865f073c5af1961dda1ce5aa723e4ad74a473b0a943e54ff
+  sha256: 48bcbc6b98f6208d69bc2fe29648fa145c5b2968d3f496afe06bbfdf8e9bf47a
   lock_sha256: 98019b431c8ae77134c44a5f16c5cf08a0e08b2da6c2d2ca3e169848ff6ea864
 catalog:
   path: package://config/sources.yaml
   digest_kind: sha256-file
-  sha256: ceac0fa0ebf1e5778a34160afea5f3482782d2fc8f552fa0854b6cb588230fbb
+  sha256: ac9c7bfb19d41f5032977386f101159a347b29b9b29b3ae9d3b2d3f5085df404
 sources:
   dbt:
   - selector: dbt_twitter
@@ -18,7 +18,7 @@ sources:
     upstream_url: https://github.com/fivetran/dbt_twitter
     upstream_revision: b610ac7661d788a5395520487925d9331603d254
     adapter_version: 0.2.0
-    adapter_digest: 24b2035ee99f16133c42d3e87dcb8b463235e116fce9bc3da7843b778fc0a143
+    adapter_digest: 096fb606be099c9f6b43d9a6074b2343868728d8a32525f04375984ddd0a30ec
     license: Apache-2.0
     license_evidence: repository:LICENSE@b610ac7661d788a5395520487925d9331603d254
     pool: dbt
@@ -33,14 +33,14 @@ sources:
     upstream_url: https://github.com/dlt-hub/verified-sources/tree/3957506893a7da821dbcc6acd51c7ca4475d1f53/sources/personio
     upstream_revision: 3957506893a7da821dbcc6acd51c7ca4475d1f53
     adapter_version: 0.2.0
-    adapter_digest: 2b1b57513df5e96717b0bfc2094c5a893fdaa247e7dfa86834fee010ff817664
+    adapter_digest: b206169de44ed99f591b5bf3e0c95fd731a2e1188de5aec8f4a808d3cfa2e37f
     license: Apache-2.0
     license_evidence: repository:LICENSE@3957506893a7da821dbcc6acd51c7ca4475d1f53
     pool: dlt
     manifest:
       path: package://config/dlt_connectors/personio.yaml
       digest_kind: sha256-file
-      sha256: f96d4815e082f087a367c66fd6eb073d1acdbd2711264dcc847c23eb14537251
+      sha256: c6b8763e023ea31988898c910ad9f9fc5197c5d97893b58ae5c85c58061df010
     connector: personio
     require_embedded_provenance: true
   - selector: dlt_pipedrive
@@ -48,14 +48,14 @@ sources:
     upstream_url: https://github.com/dlt-hub/verified-sources/tree/3957506893a7da821dbcc6acd51c7ca4475d1f53/sources/pipedrive
     upstream_revision: 3957506893a7da821dbcc6acd51c7ca4475d1f53
     adapter_version: 0.2.0
-    adapter_digest: 2b1b57513df5e96717b0bfc2094c5a893fdaa247e7dfa86834fee010ff817664
+    adapter_digest: b206169de44ed99f591b5bf3e0c95fd731a2e1188de5aec8f4a808d3cfa2e37f
     license: Apache-2.0
     license_evidence: repository:LICENSE@3957506893a7da821dbcc6acd51c7ca4475d1f53
     pool: dlt
     manifest:
       path: package://config/dlt_connectors/pipedrive.yaml
       digest_kind: sha256-file
-      sha256: cb91a0a65b3cfa805a0cb068bb00413bc9af5ad7576d2d62600be605159bb81a
+      sha256: 2516bec97153b3354c9c9e1a5b299bda410ad0c42f030a70ed1bf80b6dbecc63
     connector: pipedrive
     require_embedded_provenance: true
   - selector: dlt_workable
@@ -63,14 +63,14 @@ sources:
     upstream_url: https://github.com/dlt-hub/verified-sources/tree/3957506893a7da821dbcc6acd51c7ca4475d1f53/sources/workable
     upstream_revision: 3957506893a7da821dbcc6acd51c7ca4475d1f53
     adapter_version: 0.2.0
-    adapter_digest: 2b1b57513df5e96717b0bfc2094c5a893fdaa247e7dfa86834fee010ff817664
+    adapter_digest: b206169de44ed99f591b5bf3e0c95fd731a2e1188de5aec8f4a808d3cfa2e37f
     license: Apache-2.0
     license_evidence: repository:LICENSE@3957506893a7da821dbcc6acd51c7ca4475d1f53
     pool: dlt
     manifest:
       path: package://config/dlt_connectors/workable.yaml
       digest_kind: sha256-file
-      sha256: 31c41fbd9dd515cdb394853aadb321c5e19799ecf3e81f0d745c3a86b33d2d40
+      sha256: 0d6674ece51e3f9c563e47ed0c147bd2372848ccb01c6326f2a8037a0dd3ba9e
     connector: workable
     require_embedded_provenance: true
   synsql:
@@ -79,7 +79,7 @@ sources:
     upstream_url: https://huggingface.co/datasets/seeklhy/SynSQL-2.5M/tree/cca2c84cc3b41afa6b51534762a6a3a4a420baca
     upstream_revision: cca2c84cc3b41afa6b51534762a6a3a4a420baca
     adapter_version: 0.2.0
-    adapter_digest: 68aef3ad68997e6f6a5a2f862040f997ce0fd674e581b9177484c9dcdb815e55
+    adapter_digest: f90c57aec7ac83d6964365593bef381695cfc14442cb379f61bb4a3bd29ec5cf
     license: Apache-2.0
     license_evidence: dataset-card:README.md@cca2c84cc3b41afa6b51534762a6a3a4a420baca
     pool: synsql
@@ -92,7 +92,7 @@ sources:
     upstream_url: https://huggingface.co/datasets/seeklhy/SynSQL-2.5M/tree/cca2c84cc3b41afa6b51534762a6a3a4a420baca
     upstream_revision: cca2c84cc3b41afa6b51534762a6a3a4a420baca
     adapter_version: 0.2.0
-    adapter_digest: 68aef3ad68997e6f6a5a2f862040f997ce0fd674e581b9177484c9dcdb815e55
+    adapter_digest: f90c57aec7ac83d6964365593bef381695cfc14442cb379f61bb4a3bd29ec5cf
     license: Apache-2.0
     license_evidence: dataset-card:README.md@cca2c84cc3b41afa6b51534762a6a3a4a420baca
     pool: synsql
@@ -105,7 +105,7 @@ sources:
     upstream_url: https://huggingface.co/datasets/seeklhy/SynSQL-2.5M/tree/cca2c84cc3b41afa6b51534762a6a3a4a420baca
     upstream_revision: cca2c84cc3b41afa6b51534762a6a3a4a420baca
     adapter_version: 0.2.0
-    adapter_digest: 68aef3ad68997e6f6a5a2f862040f997ce0fd674e581b9177484c9dcdb815e55
+    adapter_digest: f90c57aec7ac83d6964365593bef381695cfc14442cb379f61bb4a3bd29ec5cf
     license: Apache-2.0
     license_evidence: dataset-card:README.md@cca2c84cc3b41afa6b51534762a6a3a4a420baca
     pool: synsql
@@ -118,7 +118,7 @@ sources:
     upstream_url: https://huggingface.co/datasets/seeklhy/SynSQL-2.5M/tree/cca2c84cc3b41afa6b51534762a6a3a4a420baca
     upstream_revision: cca2c84cc3b41afa6b51534762a6a3a4a420baca
     adapter_version: 0.2.0
-    adapter_digest: 68aef3ad68997e6f6a5a2f862040f997ce0fd674e581b9177484c9dcdb815e55
+    adapter_digest: f90c57aec7ac83d6964365593bef381695cfc14442cb379f61bb4a3bd29ec5cf
     license: Apache-2.0
     license_evidence: dataset-card:README.md@cca2c84cc3b41afa6b51534762a6a3a4a420baca
     pool: synsql
@@ -131,7 +131,7 @@ sources:
     upstream_url: https://huggingface.co/datasets/seeklhy/SynSQL-2.5M/tree/cca2c84cc3b41afa6b51534762a6a3a4a420baca
     upstream_revision: cca2c84cc3b41afa6b51534762a6a3a4a420baca
     adapter_version: 0.2.0
-    adapter_digest: 68aef3ad68997e6f6a5a2f862040f997ce0fd674e581b9177484c9dcdb815e55
+    adapter_digest: f90c57aec7ac83d6964365593bef381695cfc14442cb379f61bb4a3bd29ec5cf
     license: Apache-2.0
     license_evidence: dataset-card:README.md@cca2c84cc3b41afa6b51534762a6a3a4a420baca
     pool: synsql
@@ -144,7 +144,7 @@ sources:
     upstream_url: https://huggingface.co/datasets/seeklhy/SynSQL-2.5M/tree/cca2c84cc3b41afa6b51534762a6a3a4a420baca
     upstream_revision: cca2c84cc3b41afa6b51534762a6a3a4a420baca
     adapter_version: 0.2.0
-    adapter_digest: 68aef3ad68997e6f6a5a2f862040f997ce0fd674e581b9177484c9dcdb815e55
+    adapter_digest: f90c57aec7ac83d6964365593bef381695cfc14442cb379f61bb4a3bd29ec5cf
     license: Apache-2.0
     license_evidence: dataset-card:README.md@cca2c84cc3b41afa6b51534762a6a3a4a420baca
     pool: synsql
@@ -157,7 +157,7 @@ sources:
     upstream_url: https://huggingface.co/datasets/seeklhy/SynSQL-2.5M/tree/cca2c84cc3b41afa6b51534762a6a3a4a420baca
     upstream_revision: cca2c84cc3b41afa6b51534762a6a3a4a420baca
     adapter_version: 0.2.0
-    adapter_digest: 68aef3ad68997e6f6a5a2f862040f997ce0fd674e581b9177484c9dcdb815e55
+    adapter_digest: f90c57aec7ac83d6964365593bef381695cfc14442cb379f61bb4a3bd29ec5cf
     license: Apache-2.0
     license_evidence: dataset-card:README.md@cca2c84cc3b41afa6b51534762a6a3a4a420baca
     pool: synsql
@@ -170,7 +170,7 @@ sources:
     upstream_url: https://huggingface.co/datasets/seeklhy/SynSQL-2.5M/tree/cca2c84cc3b41afa6b51534762a6a3a4a420baca
     upstream_revision: cca2c84cc3b41afa6b51534762a6a3a4a420baca
     adapter_version: 0.2.0
-    adapter_digest: 68aef3ad68997e6f6a5a2f862040f997ce0fd674e581b9177484c9dcdb815e55
+    adapter_digest: f90c57aec7ac83d6964365593bef381695cfc14442cb379f61bb4a3bd29ec5cf
     license: Apache-2.0
     license_evidence: dataset-card:README.md@cca2c84cc3b41afa6b51534762a6a3a4a420baca
     pool: synsql
@@ -183,7 +183,7 @@ sources:
     upstream_url: https://huggingface.co/datasets/seeklhy/SynSQL-2.5M/tree/cca2c84cc3b41afa6b51534762a6a3a4a420baca
     upstream_revision: cca2c84cc3b41afa6b51534762a6a3a4a420baca
     adapter_version: 0.2.0
-    adapter_digest: 68aef3ad68997e6f6a5a2f862040f997ce0fd674e581b9177484c9dcdb815e55
+    adapter_digest: f90c57aec7ac83d6964365593bef381695cfc14442cb379f61bb4a3bd29ec5cf
     license: Apache-2.0
     license_evidence: dataset-card:README.md@cca2c84cc3b41afa6b51534762a6a3a4a420baca
     pool: synsql
@@ -196,7 +196,7 @@ sources:
     upstream_url: https://huggingface.co/datasets/seeklhy/SynSQL-2.5M/tree/cca2c84cc3b41afa6b51534762a6a3a4a420baca
     upstream_revision: cca2c84cc3b41afa6b51534762a6a3a4a420baca
     adapter_version: 0.2.0
-    adapter_digest: 68aef3ad68997e6f6a5a2f862040f997ce0fd674e581b9177484c9dcdb815e55
+    adapter_digest: f90c57aec7ac83d6964365593bef381695cfc14442cb379f61bb4a3bd29ec5cf
     license: Apache-2.0
     license_evidence: dataset-card:README.md@cca2c84cc3b41afa6b51534762a6a3a4a420baca
     pool: synsql
@@ -209,7 +209,7 @@ sources:
     upstream_url: https://huggingface.co/datasets/seeklhy/SynSQL-2.5M/tree/cca2c84cc3b41afa6b51534762a6a3a4a420baca
     upstream_revision: cca2c84cc3b41afa6b51534762a6a3a4a420baca
     adapter_version: 0.2.0
-    adapter_digest: 68aef3ad68997e6f6a5a2f862040f997ce0fd674e581b9177484c9dcdb815e55
+    adapter_digest: f90c57aec7ac83d6964365593bef381695cfc14442cb379f61bb4a3bd29ec5cf
     license: Apache-2.0
     license_evidence: dataset-card:README.md@cca2c84cc3b41afa6b51534762a6a3a4a420baca
     pool: synsql
@@ -222,7 +222,7 @@ sources:
     upstream_url: https://huggingface.co/datasets/seeklhy/SynSQL-2.5M/tree/cca2c84cc3b41afa6b51534762a6a3a4a420baca
     upstream_revision: cca2c84cc3b41afa6b51534762a6a3a4a420baca
     adapter_version: 0.2.0
-    adapter_digest: 68aef3ad68997e6f6a5a2f862040f997ce0fd674e581b9177484c9dcdb815e55
+    adapter_digest: f90c57aec7ac83d6964365593bef381695cfc14442cb379f61bb4a3bd29ec5cf
     license: Apache-2.0
     license_evidence: dataset-card:README.md@cca2c84cc3b41afa6b51534762a6a3a4a420baca
     pool: synsql
@@ -235,7 +235,7 @@ sources:
     upstream_url: https://huggingface.co/datasets/seeklhy/SynSQL-2.5M/tree/cca2c84cc3b41afa6b51534762a6a3a4a420baca
     upstream_revision: cca2c84cc3b41afa6b51534762a6a3a4a420baca
     adapter_version: 0.2.0
-    adapter_digest: 68aef3ad68997e6f6a5a2f862040f997ce0fd674e581b9177484c9dcdb815e55
+    adapter_digest: f90c57aec7ac83d6964365593bef381695cfc14442cb379f61bb4a3bd29ec5cf
     license: Apache-2.0
     license_evidence: dataset-card:README.md@cca2c84cc3b41afa6b51534762a6a3a4a420baca
     pool: synsql
@@ -248,7 +248,7 @@ sources:
     upstream_url: https://huggingface.co/datasets/seeklhy/SynSQL-2.5M/tree/cca2c84cc3b41afa6b51534762a6a3a4a420baca
     upstream_revision: cca2c84cc3b41afa6b51534762a6a3a4a420baca
     adapter_version: 0.2.0
-    adapter_digest: 68aef3ad68997e6f6a5a2f862040f997ce0fd674e581b9177484c9dcdb815e55
+    adapter_digest: f90c57aec7ac83d6964365593bef381695cfc14442cb379f61bb4a3bd29ec5cf
     license: Apache-2.0
     license_evidence: dataset-card:README.md@cca2c84cc3b41afa6b51534762a6a3a4a420baca
     pool: synsql
@@ -261,7 +261,7 @@ sources:
     upstream_url: https://huggingface.co/datasets/seeklhy/SynSQL-2.5M/tree/cca2c84cc3b41afa6b51534762a6a3a4a420baca
     upstream_revision: cca2c84cc3b41afa6b51534762a6a3a4a420baca
     adapter_version: 0.2.0
-    adapter_digest: 68aef3ad68997e6f6a5a2f862040f997ce0fd674e581b9177484c9dcdb815e55
+    adapter_digest: f90c57aec7ac83d6964365593bef381695cfc14442cb379f61bb4a3bd29ec5cf
     license: Apache-2.0
     license_evidence: dataset-card:README.md@cca2c84cc3b41afa6b51534762a6a3a4a420baca
     pool: synsql
@@ -274,7 +274,7 @@ sources:
     upstream_url: https://huggingface.co/datasets/seeklhy/SynSQL-2.5M/tree/cca2c84cc3b41afa6b51534762a6a3a4a420baca
     upstream_revision: cca2c84cc3b41afa6b51534762a6a3a4a420baca
     adapter_version: 0.2.0
-    adapter_digest: 68aef3ad68997e6f6a5a2f862040f997ce0fd674e581b9177484c9dcdb815e55
+    adapter_digest: f90c57aec7ac83d6964365593bef381695cfc14442cb379f61bb4a3bd29ec5cf
     license: Apache-2.0
     license_evidence: dataset-card:README.md@cca2c84cc3b41afa6b51534762a6a3a4a420baca
     pool: synsql
@@ -287,7 +287,7 @@ sources:
     upstream_url: https://huggingface.co/datasets/seeklhy/SynSQL-2.5M/tree/cca2c84cc3b41afa6b51534762a6a3a4a420baca
     upstream_revision: cca2c84cc3b41afa6b51534762a6a3a4a420baca
     adapter_version: 0.2.0
-    adapter_digest: 68aef3ad68997e6f6a5a2f862040f997ce0fd674e581b9177484c9dcdb815e55
+    adapter_digest: f90c57aec7ac83d6964365593bef381695cfc14442cb379f61bb4a3bd29ec5cf
     license: Apache-2.0
     license_evidence: dataset-card:README.md@cca2c84cc3b41afa6b51534762a6a3a4a420baca
     pool: synsql
@@ -300,7 +300,7 @@ sources:
     upstream_url: https://huggingface.co/datasets/seeklhy/SynSQL-2.5M/tree/cca2c84cc3b41afa6b51534762a6a3a4a420baca
     upstream_revision: cca2c84cc3b41afa6b51534762a6a3a4a420baca
     adapter_version: 0.2.0
-    adapter_digest: 68aef3ad68997e6f6a5a2f862040f997ce0fd674e581b9177484c9dcdb815e55
+    adapter_digest: f90c57aec7ac83d6964365593bef381695cfc14442cb379f61bb4a3bd29ec5cf
     license: Apache-2.0
     license_evidence: dataset-card:README.md@cca2c84cc3b41afa6b51534762a6a3a4a420baca
     pool: synsql
@@ -314,7 +314,7 @@ sources:
     upstream_url: https://zenodo.org/records/12682521
     upstream_revision: zenodo-record-12682521-v0.2
     adapter_version: 0.2.0
-    adapter_digest: 689a46fec9feaed512c5e99d09f599c90320eabfa4bd3eb9540d01520b169d1a
+    adapter_digest: 75fe3e2ad931d69fcc076e6465d2f2a4765816971a869638f0430c625cc39ed7
     license: MIT
     license_evidence: selected-record:INFO.LICENSE
     pool: schemapile
@@ -331,7 +331,7 @@ sources:
     upstream_url: https://zenodo.org/records/12682521
     upstream_revision: zenodo-record-12682521-v0.2
     adapter_version: 0.2.0
-    adapter_digest: 689a46fec9feaed512c5e99d09f599c90320eabfa4bd3eb9540d01520b169d1a
+    adapter_digest: 75fe3e2ad931d69fcc076e6465d2f2a4765816971a869638f0430c625cc39ed7
     license: BSD-3-CLAUSE
     license_evidence: selected-record:INFO.LICENSE
     pool: schemapile
@@ -348,7 +348,7 @@ sources:
     upstream_url: https://zenodo.org/records/12682521
     upstream_revision: zenodo-record-12682521-v0.2
     adapter_version: 0.2.0
-    adapter_digest: 689a46fec9feaed512c5e99d09f599c90320eabfa4bd3eb9540d01520b169d1a
+    adapter_digest: 75fe3e2ad931d69fcc076e6465d2f2a4765816971a869638f0430c625cc39ed7
     license: APACHE-2.0
     license_evidence: selected-record:INFO.LICENSE
     pool: schemapile
@@ -365,7 +365,7 @@ sources:
     upstream_url: https://zenodo.org/records/12682521
     upstream_revision: zenodo-record-12682521-v0.2
     adapter_version: 0.2.0
-    adapter_digest: 689a46fec9feaed512c5e99d09f599c90320eabfa4bd3eb9540d01520b169d1a
+    adapter_digest: 75fe3e2ad931d69fcc076e6465d2f2a4765816971a869638f0430c625cc39ed7
     license: APACHE-2.0
     license_evidence: selected-record:INFO.LICENSE
     pool: schemapile
@@ -382,7 +382,7 @@ sources:
     upstream_url: https://zenodo.org/records/12682521
     upstream_revision: zenodo-record-12682521-v0.2
     adapter_version: 0.2.0
-    adapter_digest: 689a46fec9feaed512c5e99d09f599c90320eabfa4bd3eb9540d01520b169d1a
+    adapter_digest: 75fe3e2ad931d69fcc076e6465d2f2a4765816971a869638f0430c625cc39ed7
     license: MIT
     license_evidence: selected-record:INFO.LICENSE
     pool: schemapile
@@ -399,7 +399,7 @@ sources:
     upstream_url: https://zenodo.org/records/12682521
     upstream_revision: zenodo-record-12682521-v0.2
     adapter_version: 0.2.0
-    adapter_digest: 689a46fec9feaed512c5e99d09f599c90320eabfa4bd3eb9540d01520b169d1a
+    adapter_digest: 75fe3e2ad931d69fcc076e6465d2f2a4765816971a869638f0430c625cc39ed7
     license: MIT
     license_evidence: selected-record:INFO.LICENSE
     pool: schemapile
@@ -416,7 +416,7 @@ sources:
     upstream_url: https://zenodo.org/records/12682521
     upstream_revision: zenodo-record-12682521-v0.2
     adapter_version: 0.2.0
-    adapter_digest: 689a46fec9feaed512c5e99d09f599c90320eabfa4bd3eb9540d01520b169d1a
+    adapter_digest: 75fe3e2ad931d69fcc076e6465d2f2a4765816971a869638f0430c625cc39ed7
     license: BSD-3-CLAUSE
     license_evidence: selected-record:INFO.LICENSE
     pool: schemapile
@@ -433,7 +433,7 @@ sources:
     upstream_url: https://zenodo.org/records/12682521
     upstream_revision: zenodo-record-12682521-v0.2
     adapter_version: 0.2.0
-    adapter_digest: 689a46fec9feaed512c5e99d09f599c90320eabfa4bd3eb9540d01520b169d1a
+    adapter_digest: 75fe3e2ad931d69fcc076e6465d2f2a4765816971a869638f0430c625cc39ed7
     license: MIT
     license_evidence: selected-record:INFO.LICENSE
     pool: schemapile
@@ -450,7 +450,7 @@ sources:
     upstream_url: https://zenodo.org/records/12682521
     upstream_revision: zenodo-record-12682521-v0.2
     adapter_version: 0.2.0
-    adapter_digest: 689a46fec9feaed512c5e99d09f599c90320eabfa4bd3eb9540d01520b169d1a
+    adapter_digest: 75fe3e2ad931d69fcc076e6465d2f2a4765816971a869638f0430c625cc39ed7
     license: APACHE-2.0
     license_evidence: selected-record:INFO.LICENSE
     pool: schemapile
@@ -467,7 +467,7 @@ sources:
     upstream_url: https://zenodo.org/records/12682521
     upstream_revision: zenodo-record-12682521-v0.2
     adapter_version: 0.2.0
-    adapter_digest: 689a46fec9feaed512c5e99d09f599c90320eabfa4bd3eb9540d01520b169d1a
+    adapter_digest: 75fe3e2ad931d69fcc076e6465d2f2a4765816971a869638f0430c625cc39ed7
     license: MIT
     license_evidence: selected-record:INFO.LICENSE
     pool: schemapile
@@ -484,7 +484,7 @@ sources:
     upstream_url: https://zenodo.org/records/12682521
     upstream_revision: zenodo-record-12682521-v0.2
     adapter_version: 0.2.0
-    adapter_digest: 689a46fec9feaed512c5e99d09f599c90320eabfa4bd3eb9540d01520b169d1a
+    adapter_digest: 75fe3e2ad931d69fcc076e6465d2f2a4765816971a869638f0430c625cc39ed7
     license: MIT
     license_evidence: selected-record:INFO.LICENSE
     pool: schemapile
@@ -501,7 +501,7 @@ sources:
     upstream_url: https://zenodo.org/records/12682521
     upstream_revision: zenodo-record-12682521-v0.2
     adapter_version: 0.2.0
-    adapter_digest: 689a46fec9feaed512c5e99d09f599c90320eabfa4bd3eb9540d01520b169d1a
+    adapter_digest: 75fe3e2ad931d69fcc076e6465d2f2a4765816971a869638f0430c625cc39ed7
     license: CC0-1.0
     license_evidence: selected-record:INFO.LICENSE
     pool: schemapile
@@ -518,7 +518,7 @@ sources:
     upstream_url: https://zenodo.org/records/12682521
     upstream_revision: zenodo-record-12682521-v0.2
     adapter_version: 0.2.0
-    adapter_digest: 689a46fec9feaed512c5e99d09f599c90320eabfa4bd3eb9540d01520b169d1a
+    adapter_digest: 75fe3e2ad931d69fcc076e6465d2f2a4765816971a869638f0430c625cc39ed7
     license: APACHE-2.0
     license_evidence: selected-record:INFO.LICENSE
     pool: schemapile
@@ -535,7 +535,7 @@ sources:
     upstream_url: https://zenodo.org/records/12682521
     upstream_revision: zenodo-record-12682521-v0.2
     adapter_version: 0.2.0
-    adapter_digest: 689a46fec9feaed512c5e99d09f599c90320eabfa4bd3eb9540d01520b169d1a
+    adapter_digest: 75fe3e2ad931d69fcc076e6465d2f2a4765816971a869638f0430c625cc39ed7
     license: MIT
     license_evidence: selected-record:INFO.LICENSE
     pool: schemapile
@@ -552,7 +552,7 @@ sources:
     upstream_url: https://zenodo.org/records/12682521
     upstream_revision: zenodo-record-12682521-v0.2
     adapter_version: 0.2.0
-    adapter_digest: 689a46fec9feaed512c5e99d09f599c90320eabfa4bd3eb9540d01520b169d1a
+    adapter_digest: 75fe3e2ad931d69fcc076e6465d2f2a4765816971a869638f0430c625cc39ed7
     license: APACHE-2.0
     license_evidence: selected-record:INFO.LICENSE
     pool: schemapile
@@ -569,7 +569,7 @@ sources:
     upstream_url: https://zenodo.org/records/12682521
     upstream_revision: zenodo-record-12682521-v0.2
     adapter_version: 0.2.0
-    adapter_digest: 689a46fec9feaed512c5e99d09f599c90320eabfa4bd3eb9540d01520b169d1a
+    adapter_digest: 75fe3e2ad931d69fcc076e6465d2f2a4765816971a869638f0430c625cc39ed7
     license: APACHE-2.0
     license_evidence: selected-record:INFO.LICENSE
     pool: schemapile
@@ -586,7 +586,7 @@ sources:
     upstream_url: https://zenodo.org/records/12682521
     upstream_revision: zenodo-record-12682521-v0.2
     adapter_version: 0.2.0
-    adapter_digest: 689a46fec9feaed512c5e99d09f599c90320eabfa4bd3eb9540d01520b169d1a
+    adapter_digest: 75fe3e2ad931d69fcc076e6465d2f2a4765816971a869638f0430c625cc39ed7
     license: APACHE-2.0
     license_evidence: selected-record:INFO.LICENSE
     pool: schemapile
@@ -603,7 +603,7 @@ sources:
     upstream_url: https://zenodo.org/records/12682521
     upstream_revision: zenodo-record-12682521-v0.2
     adapter_version: 0.2.0
-    adapter_digest: 689a46fec9feaed512c5e99d09f599c90320eabfa4bd3eb9540d01520b169d1a
+    adapter_digest: 75fe3e2ad931d69fcc076e6465d2f2a4765816971a869638f0430c625cc39ed7
     license: MIT
     license_evidence: selected-record:INFO.LICENSE
     pool: schemapile
@@ -621,7 +621,7 @@ sources:
     upstream_url: https://zenodo.org/records/11559814
     upstream_revision: zenodo-record-11559814
     adapter_version: 0.2.0
-    adapter_digest: 9955fe30c6bc4434c86f86580e52e16a9a2601ae2427b30f44cf1cb7226844a9
+    adapter_digest: 89b3ce9460ce3c5d9e6d2b4906f1a632ca1b4a6f9ee2fc7013a3aa8525eb4650
     license: CC-BY-4.0
     license_evidence: zenodo-record:11559814:license
     pool: wikidbs
@@ -640,7 +640,7 @@ sources:
     upstream_url: https://zenodo.org/records/11559814
     upstream_revision: zenodo-record-11559814
     adapter_version: 0.2.0
-    adapter_digest: 9955fe30c6bc4434c86f86580e52e16a9a2601ae2427b30f44cf1cb7226844a9
+    adapter_digest: 89b3ce9460ce3c5d9e6d2b4906f1a632ca1b4a6f9ee2fc7013a3aa8525eb4650
     license: CC-BY-4.0
     license_evidence: zenodo-record:11559814:license
     pool: wikidbs
@@ -659,7 +659,7 @@ sources:
     upstream_url: https://zenodo.org/records/11559814
     upstream_revision: zenodo-record-11559814
     adapter_version: 0.2.0
-    adapter_digest: 9955fe30c6bc4434c86f86580e52e16a9a2601ae2427b30f44cf1cb7226844a9
+    adapter_digest: 89b3ce9460ce3c5d9e6d2b4906f1a632ca1b4a6f9ee2fc7013a3aa8525eb4650
     license: CC-BY-4.0
     license_evidence: zenodo-record:11559814:license
     pool: wikidbs
@@ -678,7 +678,7 @@ sources:
     upstream_url: https://zenodo.org/records/11559814
     upstream_revision: zenodo-record-11559814
     adapter_version: 0.2.0
-    adapter_digest: 9955fe30c6bc4434c86f86580e52e16a9a2601ae2427b30f44cf1cb7226844a9
+    adapter_digest: 89b3ce9460ce3c5d9e6d2b4906f1a632ca1b4a6f9ee2fc7013a3aa8525eb4650
     license: CC-BY-4.0
     license_evidence: zenodo-record:11559814:license
     pool: wikidbs
@@ -697,7 +697,7 @@ sources:
     upstream_url: https://zenodo.org/records/11559814
     upstream_revision: zenodo-record-11559814
     adapter_version: 0.2.0
-    adapter_digest: 9955fe30c6bc4434c86f86580e52e16a9a2601ae2427b30f44cf1cb7226844a9
+    adapter_digest: 89b3ce9460ce3c5d9e6d2b4906f1a632ca1b4a6f9ee2fc7013a3aa8525eb4650
     license: CC-BY-4.0
     license_evidence: zenodo-record:11559814:license
     pool: wikidbs
@@ -716,7 +716,7 @@ sources:
     upstream_url: https://zenodo.org/records/11559814
     upstream_revision: zenodo-record-11559814
     adapter_version: 0.2.0
-    adapter_digest: 9955fe30c6bc4434c86f86580e52e16a9a2601ae2427b30f44cf1cb7226844a9
+    adapter_digest: 89b3ce9460ce3c5d9e6d2b4906f1a632ca1b4a6f9ee2fc7013a3aa8525eb4650
     license: CC-BY-4.0
     license_evidence: zenodo-record:11559814:license
     pool: wikidbs
@@ -735,7 +735,7 @@ sources:
     upstream_url: https://zenodo.org/records/11559814
     upstream_revision: zenodo-record-11559814
     adapter_version: 0.2.0
-    adapter_digest: 9955fe30c6bc4434c86f86580e52e16a9a2601ae2427b30f44cf1cb7226844a9
+    adapter_digest: 89b3ce9460ce3c5d9e6d2b4906f1a632ca1b4a6f9ee2fc7013a3aa8525eb4650
     license: CC-BY-4.0
     license_evidence: zenodo-record:11559814:license
     pool: wikidbs
@@ -754,7 +754,7 @@ sources:
     upstream_url: https://zenodo.org/records/11559814
     upstream_revision: zenodo-record-11559814
     adapter_version: 0.2.0
-    adapter_digest: 9955fe30c6bc4434c86f86580e52e16a9a2601ae2427b30f44cf1cb7226844a9
+    adapter_digest: 89b3ce9460ce3c5d9e6d2b4906f1a632ca1b4a6f9ee2fc7013a3aa8525eb4650
     license: CC-BY-4.0
     license_evidence: zenodo-record:11559814:license
     pool: wikidbs
@@ -773,7 +773,7 @@ sources:
     upstream_url: https://zenodo.org/records/11559814
     upstream_revision: zenodo-record-11559814
     adapter_version: 0.2.0
-    adapter_digest: 9955fe30c6bc4434c86f86580e52e16a9a2601ae2427b30f44cf1cb7226844a9
+    adapter_digest: 89b3ce9460ce3c5d9e6d2b4906f1a632ca1b4a6f9ee2fc7013a3aa8525eb4650
     license: CC-BY-4.0
     license_evidence: zenodo-record:11559814:license
     pool: wikidbs
@@ -792,7 +792,7 @@ sources:
     upstream_url: https://zenodo.org/records/11559814
     upstream_revision: zenodo-record-11559814
     adapter_version: 0.2.0
-    adapter_digest: 9955fe30c6bc4434c86f86580e52e16a9a2601ae2427b30f44cf1cb7226844a9
+    adapter_digest: 89b3ce9460ce3c5d9e6d2b4906f1a632ca1b4a6f9ee2fc7013a3aa8525eb4650
     license: CC-BY-4.0
     license_evidence: zenodo-record:11559814:license
     pool: wikidbs

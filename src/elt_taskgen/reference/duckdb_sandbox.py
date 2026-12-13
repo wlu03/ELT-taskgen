@@ -91,7 +91,10 @@ def sandboxed_memory_connection(
         raise ValueError("memory_limit_mb must be between 32 and 1048576")
     if threads is not None and not 1 <= int(threads) <= 256:
         raise ValueError("threads must be between 1 and 256")
-    con = duckdb.connect(":memory:")
+    # Apply thread bounds at startup so a short-lived verifier doesn't first
+    # create a worker for every core and immediately tear them all down.
+    config = {"threads": int(threads)} if threads is not None else {}
+    con = duckdb.connect(":memory:", config=config)
     # Extension controls are separate from DuckDB's external-access setting.
     con.execute("SET autoinstall_known_extensions=false")
     con.execute("SET autoload_known_extensions=false")
@@ -104,8 +107,6 @@ def sandboxed_memory_connection(
     con.execute("SET home_directory=''")
     if memory_limit_mb is not None:
         con.execute(f"SET memory_limit='{int(memory_limit_mb)}MB'")
-    if threads is not None:
-        con.execute(f"SET threads={int(threads)}")
     if disable_temp_spill:
         con.execute("SET max_temp_directory_size='0B'")
     if deterministic_settings:

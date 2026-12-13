@@ -238,7 +238,7 @@ class RepairProposerTestCase(unittest.TestCase):
             proposer=rp.RepairProposer(provider, max_attempts=2),
             max_repair_rounds=2,
         )
-        for upstream in ("contamination_pre", "generate", "reference"):
+        for upstream in ("contamination_pre", "realistic_data_gen", "generate", "reference"):
             engine.set_stage_runner(upstream, self.author_ok)
 
         with mock.patch.object(
@@ -453,7 +453,7 @@ class RepairProposerTestCase(unittest.TestCase):
                     proposer=rp.RepairProposer(ScriptedProvider([spec_patch()]), max_attempts=2),
                     max_repair_rounds=2,
                 )
-                for upstream in ("contamination_pre", "generate", "reference"):
+                for upstream in ("contamination_pre", "realistic_data_gen", "generate", "reference"):
                     engine.set_stage_runner(upstream, self.author_ok)
                 with self.assertRaises(InfrastructureFailure) as ctx:
                     engine.run(self.task_id, until="review")
@@ -577,7 +577,7 @@ class RepairProposerTestCase(unittest.TestCase):
             proposer=rp.RepairProposer(ScriptedProvider([spec_patch()]), max_attempts=2),
             max_repair_rounds=2,
         )
-        for upstream in ("contamination_pre", "generate", "reference"):
+        for upstream in ("contamination_pre", "realistic_data_gen", "generate", "reference"):
             engine.set_stage_runner(upstream, self.author_ok)
         with self.assertRaises(InfrastructureFailure) as ctx:
             engine.run(self.task_id, until="review")
@@ -635,7 +635,7 @@ class RepairProposerTestCase(unittest.TestCase):
         engine = self.make_engine(
             proposer=rp.RepairProposer(provider, max_attempts=2), max_repair_rounds=2
         )
-        for upstream in ("contamination_pre", "generate", "reference"):
+        for upstream in ("contamination_pre", "realistic_data_gen", "generate", "reference"):
             engine.set_stage_runner(upstream, self.author_ok)
         with self.assertRaises(InfrastructureFailure) as ctx:
             engine.run(self.task_id, until="review")
@@ -880,7 +880,7 @@ class RepairProposerTestCase(unittest.TestCase):
         engine = self.make_engine(proposer=proposer, max_repair_rounds=2)
         before = engine.load_task(self.task_id)
 
-        for stage in ("contamination_pre", "generate", "reference"):
+        for stage in ("contamination_pre", "realistic_data_gen", "generate", "reference"):
             engine.set_stage_runner(
                 stage, lambda e, t: StageOutcome(VERDICT_PASS, StagePayload())
             )
@@ -908,7 +908,7 @@ class RepairProposerTestCase(unittest.TestCase):
     def test_engine_commits_a_good_patch_and_continues(self):
         proposer = rp.RepairProposer(ScriptedProvider([spec_patch()]), max_attempts=2)
         engine = self.make_engine(proposer=proposer, max_repair_rounds=2)
-        for stage in ("contamination_pre", "generate", "reference"):
+        for stage in ("contamination_pre", "realistic_data_gen", "generate", "reference"):
             engine.set_stage_runner(
                 stage, lambda e, t: StageOutcome(VERDICT_PASS, StagePayload())
             )
@@ -924,7 +924,7 @@ class RepairProposerTestCase(unittest.TestCase):
     def test_engine_without_proposer_is_unchanged(self):
         """No proposer wired: no model call, no audit entry, plain repair."""
         engine = self.make_engine(max_repair_rounds=1)
-        for stage in ("contamination_pre", "generate", "reference"):
+        for stage in ("contamination_pre", "realistic_data_gen", "generate", "reference"):
             engine.set_stage_runner(
                 stage, lambda e, t: StageOutcome(VERDICT_PASS, StagePayload())
             )
