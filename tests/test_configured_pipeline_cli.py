@@ -203,10 +203,54 @@ class ConfiguredPipelineCliTests(unittest.TestCase):
                 self.assertEqual(report.counts.requested, count)
                 self.assertEqual(report.counts.generation_attempts, count)
                 self.assertEqual(report.counts.candidates_created, count)
+                self.assertEqual(report.counts.failed, 0)
+                self.assertEqual(report.counts.stale, 0)
                 self.assertEqual(len(report.tasks), count)
                 self.assertEqual(
                     tuple(task.task_id for task in report.tasks), task_ids
                 )
+                for item in report.tasks:
+                    self.assertEqual(item.stages[0].state, ReadinessState.PASS)
+                    self.assertTrue(any(
+                        "configured_inputs/intake/" in path for path in item.stages[0].evidence
+                    ))
+                    self.assertEqual(item.stages[1].state, ReadinessState.NOT_RUN)
+                    self.assertFalse(item.locally_evaluator_ready)
+
+    def test_draft_seal_is_idempotent_and_tampering_is_not_overwritten(self):
+        workspace = self.root / "draft"
+        ids = ("synthetic__one",)
+        selected = _SelectedRoster(ids)
+        tasks = self._tasks(workspace, ids)
+        ingested = self._ingested(selected, tasks)
+        args = self._args(workspace, 1)
+        patches = self._patch_selection(selected, ingested)
+        with patches[0], patches[1], patches[2], contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli_mod.cmd_pipeline(args), 0)
+            seal, = workspace.glob("tasks/*/reports/configured_inputs/intake/*.json")
+            original = seal.read_bytes()
+            self.assertEqual(cli_mod._seal_draft_intakes(
+                workspace, tasks, cli_mod._configured_run_spec(args)
+            ), ())
+            self.assertEqual(seal.read_bytes(), original)
+            seal.write_bytes(b"{}")
+            with mock.patch.object(cli_mod, "_assert_configured_run_identity", return_value=None):
+                self.assertEqual(cli_mod.cmd_pipeline(args), 2)
+            self.assertEqual(seal.read_bytes(), b"{}")
+        report = json.loads(next(workspace.glob("state/pipeline_runs/*/readiness.json")).read_bytes())
+        self.assertEqual(report["state"], "COMPLETE_WITH_ISSUES")
+        self.assertEqual(report["counts"]["stale"], 1)
+        self.assertIn("intake verification failed", report["blockers"][0])
+
+    def test_draft_sealing_rejects_a_different_task_before_writing(self):
+        workspace = self.root / "different"
+        task, = self._tasks(workspace, ("synthetic__two",))
+        other = task.model_copy(update={"solver_prompt": "different content"})
+        blockers = cli_mod._seal_draft_intakes(
+            workspace, (other,), cli_mod._configured_run_spec(self._args(workspace, 1))
+        )
+        self.assertTrue(blockers)
+        self.assertEqual(list(workspace.glob("tasks/*/reports/configured_inputs/*/*.json")), [])
 
     def test_global_ingest_blocker_still_reports_every_uncreated_candidate(self) -> None:
         workspace = self.root / "blocked-workspace"

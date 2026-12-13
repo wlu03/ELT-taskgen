@@ -1,0 +1,71 @@
+{
+  "benchmark": "draft",
+  "tasks": 50,
+  "seed": 0,
+  "task_ir_bytes": 27064993,
+  "verified_sha256": "86eef48d9716d3f426111fa62c6ff5eb2b808a08c7f89c1dea890fe6fc9e5b8b",
+  "original_registered": 49,
+  "unchanged_with_matching_49_task_roster": 49,
+  "unchanged_with_full_roster": 48,
+  "metrics": {
+    "wall_s": {
+      "before": 135.69,
+      "after": 38.57,
+      "factor": 3.5180191858957737,
+      "reduction_pct": 71.57491340555679
+    },
+    "cpu_s": {
+      "before": 134.73,
+      "after": 38.17,
+      "factor": 3.529735394288708,
+      "reduction_pct": 71.66926445483558
+    },
+    "peak_rss_bytes": {
+      "before": 2480914432,
+      "after": 511754240,
+      "factor": 4.847862974227629,
+      "reduction_pct": 79.3723542658645
+    }
+  },
+  "run_fields": [
+    "wall_s",
+    "cpu_s",
+    "peak_rss_bytes"
+  ],
+  "runs": {
+    "original": [
+      [
+        132.57,
+        124.4,
+        2480914432
+      ],
+      [
+        148.85,
+        139.94,
+        2558017536
+      ],
+      [
+        135.69,
+        134.73,
+        2384003072
+      ]
+    ],
+    "after": [
+      [
+        40.6,
+        39.78,
+        459210752
+      ],
+      [
+        38.57,
+        38.17,
+        563560448
+      ],
+      [
+        37.66,
+        37.13,
+        511754240
+      ]
+    ]
+  }
+}

@@ -3745,6 +3745,35 @@ def _terminal_rejection_results(
         engine.close()
 
 
+def _seal_draft_intakes(
+    workspace: Path, tasks: tuple[TaskIR, ...], spec,
+) -> tuple[str, ...]:
+    """Validate intake evidence under the worker lock for a provider-free run."""
+    from elt_taskgen.pipeline_readiness import (
+        ReadinessState,
+        seal_configured_stage,
+        stage_readiness,
+    )
+
+    problems = []
+    engine = _open_engine(workspace, max_repair_rounds=0)
+    try:
+        for task in tasks:
+            try:
+                with engine.task_locks((task.task_id,)):
+                    # Check the ledger, current on-disk TaskIR and source
+                    # provenance against the exact task returned by ingest.
+                    check = stage_readiness(engine, task, StageName.INTAKE)
+                    if check.state is not ReadinessState.PASS:
+                        raise ValueError(check.reason or check.state.value)
+                    seal_configured_stage(engine, task, StageName.INTAKE, spec)
+            except (EngineError, OSError, TypeError, ValueError) as exc:
+                problems.append(f"{task.task_id}: intake verification failed: {exc}")
+    finally:
+        engine.close()
+    return tuple(problems)
+
+
 def _write_configured_report(
     *,
     workspace: Path,
@@ -4228,6 +4257,27 @@ def _cmd_pipeline_configured(args) -> int:
         + adopted_results
         + terminal_rejection_results
     )
+    if spec.profile is ReadinessProfile.DRAFT:
+        # There is no generation worker in this profile. Publish the single
+        # final report only after validating and sealing the intake stage.
+        blockers = tuple(
+            f"{row['task_id']}: {row['detail']}" for row in ingest_failures
+        ) + _seal_draft_intakes(workspace, ingested.tasks, spec)
+        path = write_report(
+            task_ids=task_ids,
+            state=("COMPLETE_WITH_ISSUES" if blockers else "COMPLETE"),
+            results=initial_results,
+            ingest_outcomes=ingested.candidate_outcomes,
+            blockers=blockers,
+            **migration_kwargs,
+        )
+        print(
+            f"Draft run finished without provider stages. Selected {len(task_ids)} tasks "
+            f"and registered {len(runnable_task_ids)} with {len(blockers)} blockers. "
+            f"Report saved to {path}"
+        )
+        return 2 if blockers else 0
+
     running_report = write_report(
         task_ids=task_ids,
         state="RUNNING",
@@ -4245,20 +4295,6 @@ def _cmd_pipeline_configured(args) -> int:
         f"rejection(s), pending {len(pending_task_ids)}; readiness: "
         f"{running_report}"
     )
-
-    if spec.profile is ReadinessProfile.DRAFT:
-        path = write_report(
-            task_ids=task_ids,
-            state=("COMPLETE_WITH_ISSUES" if ingest_failures else "COMPLETE"),
-            results=ingest_failures,
-            ingest_outcomes=ingested.candidate_outcomes,
-            blockers=tuple(
-                f"{row['task_id']}: {row['detail']}" for row in ingest_failures
-            ),
-            **migration_kwargs,
-        )
-        print(f"draft-only run complete (no provider stages); report: {path}")
-        return 2 if ingest_failures else 0
 
     # A fully packaged resume is local verification, not new live work. Only
     # candidates without adopted evidence need provider configuration and
