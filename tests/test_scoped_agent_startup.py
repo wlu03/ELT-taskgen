@@ -4,6 +4,8 @@ from contextlib import redirect_stdout
 from io import BytesIO, StringIO
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -26,6 +28,20 @@ def resource(n, **kwargs):
 
 
 class ScopedWorkerTests(unittest.TestCase):
+    def test_offline_helpers_import_without_snowflake_extras(self):
+        # Use a fresh process so a cached connector cannot mask an eager import.
+        tools = Path(__file__).resolve().parents[1] / "tools" / "elt_bench"
+        subprocess.run(
+            [sys.executable, "-B", "-c", """
+import sys
+sys.modules.update({"cryptography": None, "snowflake": None})
+from attempt import GatewayBridge, install_attempt_inputs, prepare_airbyte
+"""],
+            cwd=tools,
+            timeout=60,
+            check=True,
+        )
+
     def test_scoped_installer_keeps_business_rules_before_the_runner_copies_files(self):
         from elt_taskgen.export.eltbench import runtime_documentation_for
 

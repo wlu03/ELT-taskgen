@@ -17,9 +17,6 @@ import threading
 import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import rsa
-import snowflake.connector
 import yaml
 
 from common import (
@@ -487,6 +484,11 @@ def replay_saved_submission(archived, workspace, inputs, out, runenv, scoped, pe
 
 
 def run_one(root, out, selected, *, archived=None, agent="spider", smoke=False, reference=False, desktop=False):
+    # The DuckDB launchers also use this module's gateway and input helpers.
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    import snowflake.connector
+
     from security import (
         EGRESS_PROXY, agent_gateway_address, qualification_digest, require_launch_preflight,
         require_live_isolation, require_reference_canary, safe_agent_network,

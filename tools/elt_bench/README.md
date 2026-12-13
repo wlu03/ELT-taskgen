@@ -3,7 +3,9 @@
 The live runner requires an attested Linux Docker host and a dedicated Snowflake
 benchmark environment. Use a fresh evaluation directory with the frozen
 `inputs`, `private`, `readiness.json`, and `source_canary` from the prepared roster.
-SWE-agent reads `ANTHROPIC_API_KEY` on the host.
+SWE-agent reads `ANTHROPIC_API_KEY` on the host. Install the pinned
+connector with `uv sync --frozen --extra runtime-snowflake` for live runs.
+The offline checks below use the base `uv sync --frozen` installation.
 
 ## Check the scoped solver workspace
 
