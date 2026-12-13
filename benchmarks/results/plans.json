@@ -1,0 +1,28 @@
+{
+  "benchmark": "plan_contract",
+  "runs": 3,
+  "before": {
+    "tasks": 50,
+    "plans": 237,
+    "checks": 13692,
+    "accepted": 2152,
+    "compiled": 2940,
+    "inputs_sha256": "34c1310e8d91f3e64e0e2f1e363d7f79b562ba0cf4655b8a0f1e4802a8f49654",
+    "outputs_sha256": "558dc1b2164afec8fc8234e307c9a3b96dfcefa20e64c210fd5feafefd183b4f",
+    "wall_s": 274.12261750001926,
+    "cpu_s": 289.968967,
+    "peak_rss_bytes": 107675648
+  },
+  "after": {
+    "tasks": 50,
+    "plans": 237,
+    "checks": 13692,
+    "accepted": 2152,
+    "compiled": 2940,
+    "inputs_sha256": "34c1310e8d91f3e64e0e2f1e363d7f79b562ba0cf4655b8a0f1e4802a8f49654",
+    "outputs_sha256": "558dc1b2164afec8fc8234e307c9a3b96dfcefa20e64c210fd5feafefd183b4f",
+    "wall_s": 13.273008165997453,
+    "cpu_s": 13.081077,
+    "peak_rss_bytes": 113868800
+  }
+}

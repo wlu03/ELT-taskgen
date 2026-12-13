@@ -20,10 +20,19 @@ _KEYWORD_PART = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 def _dialect_name(dialect: str) -> str:
     if not isinstance(dialect, str) or not dialect:
         raise SqlIdentifierError(f"invalid SQL dialect {dialect!r}")
+    if type(dialect) is str and len(dialect) <= 64:
+        return _cached_dialect(dialect)
+    return _resolve_dialect(dialect)
+
+
+def _resolve_dialect(dialect: str) -> str:
     try:
         return type(Dialect.get_or_raise(dialect)).__name__.lower()
     except ValueError as exc:
         raise SqlIdentifierError(f"unsupported SQL dialect {dialect!r}") from exc
+
+
+_cached_dialect = lru_cache(maxsize=32)(_resolve_dialect)
 
 
 @lru_cache(maxsize=None)
@@ -88,12 +97,23 @@ def quote_sql_identifier(
         )
         if not needs_quotes:
             return value
+    if type(value) is str and len(value) <= 256:
+        return _cached_quote(value, normalized_dialect)
+    return _render_quoted(value, normalized_dialect)
+
+
+def _render_quoted(value: str, normalized_dialect: str) -> str:
     try:
         return exp.Identifier(this=value, quoted=True).sql(
             dialect=normalized_dialect
         )
     except ValueError as exc:  # pragma: no cover - normalized above
-        raise SqlIdentifierError(f"unsupported SQL dialect {dialect!r}") from exc
+        raise SqlIdentifierError(f"unsupported SQL dialect {normalized_dialect!r}") from exc
+
+
+# Validation and compilation repeatedly render the same schema names.
+# Store only small immutable strings, never caller-owned syntax trees.
+_cached_quote = lru_cache(maxsize=2048)(_render_quoted)
 
 
 def quote_sql_path(

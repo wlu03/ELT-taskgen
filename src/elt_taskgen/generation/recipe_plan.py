@@ -3,6 +3,7 @@
 All expressions pass through the existing MartOp compiler. No raw SQL plans.
 """
 from dataclasses import asdict
+from functools import lru_cache
 
 from sqlglot import parse_one
 
@@ -16,6 +17,14 @@ REQUIRED_PATTERNS = {
     ENTITY_BASELINE: {SemanticPattern.GROUP_GLOBAL_BASELINE},
     CALENDAR_STREAK: {SemanticPattern.AGGREGATE_THEN_FILTER, SemanticPattern.CONSECUTIVE_STREAK},
 }
+
+
+def _projection_names(select: str) -> tuple[str, ...]:
+    projections = parse_one("SELECT " + select, read="duckdb").expressions
+    return tuple(p.alias_or_name for p in projections if p.alias_or_name and p.alias_or_name != "*")
+
+
+_cached_projection_names = lru_cache(maxsize=64)(_projection_names)
 
 
 class PlanBuilder:
@@ -32,8 +41,10 @@ class PlanBuilder:
         details = kwargs.pop("details", {})
         if select is not None:
             details["select"] = select
-            columns = tuple(p.alias_or_name for p in parse_one("SELECT " + select, read="duckdb").expressions
-                            if p.alias_or_name and p.alias_or_name != "*")
+            # Rebuilding the expected graph often visits an unchanged projection.
+            columns = (
+                _cached_projection_names(select) if len(select) <= 4096 else _projection_names(select)
+            )
         self.ops.append(MartOp(kind=kind, tables=tuple(sources), columns=tuple(columns),
                               description=stem.replace("_", " "), details={"name": name, **details}, **kwargs))
         return name

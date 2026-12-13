@@ -863,21 +863,45 @@ def _compile_plan(
     return sql, []
 
 
-def _duckdb_dry_run_problem(task: TaskIR, mart: MartSpec, sql: str) -> str:
-    """Return an empty string if sandboxed DuckDB binds the SQL, else the error."""
+def _bind_empty_schema(ddl: tuple[str, ...], sql: str) -> str:
     from elt_taskgen.reference.duckdb_sandbox import sandboxed_memory_connection
 
-    con = sandboxed_memory_connection()
+    con = sandboxed_memory_connection(threads=1)
     try:
-        for table in task.tables:
-            create_table(con, table)
-        con.execute(f"EXPLAIN {sql}")
-    except duckdb.Error as exc:
-        detail = " ".join(str(exc).split())
-        return f"mart {mart.name!r}: compiled SQL rejected by DuckDB: {detail}"
+        for statement in ddl:
+            con.execute(statement)
+        try:
+            con.execute(f"EXPLAIN {sql}")
+        except duckdb.BinderException as exc:
+            # A failed column/type lookup is deterministic on the same empty
+            # schema. Return only small diagnostics, never an exception object.
+            detail = " ".join(str(exc).split())
+            if not detail or len(detail) > 4096:
+                raise
+            return detail
+        return ""
     finally:
         con.close()
-    return ""
+
+
+# Validation and compilation bind identical SQL against identical empty DDL.
+# Connection, setup, interruption and resource errors propagate uncached.
+_cached_binding = lru_cache(maxsize=32)(_bind_empty_schema)
+
+
+def _duckdb_dry_run_problem(task: TaskIR, mart: MartSpec, sql: str) -> str:
+    """Return an empty string if sandboxed DuckDB binds the SQL, else the error."""
+    ddl = tuple(_table_ddl(table) for table in task.tables)
+    try:
+        if len(sql) + sum(map(len, ddl)) <= 65536:
+            detail = _cached_binding(ddl, sql)
+        else:
+            detail = _bind_empty_schema(ddl, sql)
+        if not detail:
+            return ""
+    except duckdb.Error as exc:
+        detail = " ".join(str(exc).split())
+    return f"mart {mart.name!r}: compiled SQL rejected by DuckDB: {detail}"
 
 
 def plan_compilation_problems(

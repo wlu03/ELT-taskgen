@@ -1,4 +1,6 @@
 """Structural certificates follow live data dependencies, not template tags."""
+from functools import lru_cache
+
 from sqlglot import exp, parse_one
 from sqlglot.errors import ParseError
 
@@ -7,19 +9,34 @@ from elt_taskgen.generation.mart_plan import _aggregate_dependent_aliases, AGGRE
 from elt_taskgen.models import JoinType, MartOpKind
 
 
+def _column_names(sql: str) -> frozenset[str]:
+    return frozenset(c.name for c in parse_one(sql).find_all(exp.Column))
+
+
+_cached_column_names = lru_cache(maxsize=64)(_column_names)
+
+
+def _columns(sql: str) -> frozenset[str]:
+    # This module uses SQLGlot's default dialect. Preserve it independently
+    # of the DuckDB-specific expressions used in plan validation.
+    return _cached_column_names(sql) if len(sql) <= 4096 else _column_names(sql)
+
+
 def certifies_aggregate_extrema(plan):
+    if not any(o.kind is MartOpKind.EXTREMA for o in plan.ops):
+        return False
     live, final = _reachable(plan)
     visible = _aggregate_dependent_aliases(plan)
     bindings = {o.details.get("name"): o for o in plan.ops}
     try:
-        final_names = {c.name for c in parse_one("SELECT " + final).find_all(exp.Column)}
+        final_names = _columns("SELECT " + final)
         for i, op in enumerate(plan.ops):
             if op.kind is not MartOpKind.EXTREMA or op.details.get("name") not in live:
                 continue
             upstream = bindings.get(op.tables[0]) if len(op.tables) == 1 else None
             if upstream is None or upstream.kind is not MartOpKind.FILTER:
                 continue
-            referenced = {c.name for c in parse_one(upstream.predicate).find_all(exp.Column)}
+            referenced = _columns(upstream.predicate)
             if not referenced & visible[plan.ops.index(upstream)]:
                 continue
             order = parse_one("SELECT * FROM t ORDER BY " + op.details["order_by"])
@@ -33,6 +50,8 @@ def certifies_aggregate_extrema(plan):
 
 
 def certifies_entity_baseline(plan):
+    if not any(o.kind is MartOpKind.JOIN and o.join_type is JoinType.CROSS for o in plan.ops):
+        return False
     live, final = _reachable(plan)
     bindings = {o.details.get("name"): o for o in plan.ops}
     try:
@@ -77,10 +96,12 @@ def certifies_calendar_streak(plan):
     Conservative certificate for this three-year recipe; a generic LAG or a
     difference in observed row numbers does not establish calendar continuity.
     """
+    if not any(o.kind is MartOpKind.WINDOW for o in plan.ops):
+        return False
     live, final = _reachable(plan)
     bindings = {o.details.get("name"): o for o in plan.ops}
     try:
-        final_names = {c.name for c in parse_one("SELECT " + final).find_all(exp.Column)}
+        final_names = _columns("SELECT " + final)
         for window in plan.ops:
             if window.kind is not MartOpKind.WINDOW or window.details.get("name") not in live:
                 continue
@@ -99,8 +120,8 @@ def certifies_calendar_streak(plan):
                 grouped = bindings.get(eligible.tables[0]) if len(eligible.tables) == 1 else None
                 if grouped is None or grouped.kind not in AGGREGATE_FAMILY_KINDS:
                     continue
-                groups = {c.name for c in parse_one("SELECT " + grouped.details["group_by"]).find_all(exp.Column)}
-                partition = {c.name for c in parse_one("SELECT " + window.details["partition_by"]).find_all(exp.Column)}
+                groups = _columns("SELECT " + grouped.details["group_by"])
+                partition = _columns("SELECT " + window.details["partition_by"])
                 if groups != partition | {year}:
                     continue
                 source = bindings.get(grouped.tables[0]) if len(grouped.tables) == 1 else None
