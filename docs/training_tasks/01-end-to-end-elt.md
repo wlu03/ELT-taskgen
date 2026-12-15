@@ -101,6 +101,8 @@ Source candidate · [Arimancy/bts-flights-weather](https://huggingface.co/datase
 
 Split the flight panel, airport reference and station observations into three services. Remove prejoined weather fields. Use a stable flight key, one station per mapped airport, and UTC event times. Record the repository revision, exact object paths, extraction code, key selection and digest of each output. Treat these columns as a proposed projection. Verify the source schema and allowed use before expansion. The base checkout has five intake pools. Add a reviewed adapter for these rows or begin with a synthetic test fixture.
 
+**Source preparation.** Use the [loader guide](adding-a-data-loader.md) and [inventory](data-sources.md) for `BTS`. Example files at [b6888c82](https://huggingface.co/datasets/Arimancy/bts-flights-weather/tree/b6888c82f0036d6927687f8fabe492af11e3d49f) include [airports_reference.csv](https://huggingface.co/datasets/Arimancy/bts-flights-weather/blob/b6888c82f0036d6927687f8fabe492af11e3d49f/airports_reference.csv), [part-0.parquet](https://huggingface.co/datasets/Arimancy/bts-flights-weather/blob/b6888c82f0036d6927687f8fabe492af11e3d49f/flights_weather/year%3D2025/part-0.parquet), [airport_hourly_weather.parquet](https://huggingface.co/datasets/Arimancy/bts-flights-weather/blob/b6888c82f0036d6927687f8fabe492af11e3d49f/airport_hourly_weather.parquet).
+
 ### Private design record
 
 The following YAML is proposed authoring metadata for an implementation issue. The existing CLI does not accept it as a five-source intake manifest.

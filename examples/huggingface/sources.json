@@ -1,0 +1,404 @@
+{
+  "BIRD": {
+    "repo": "prem-research/birdbench",
+    "url": "https://huggingface.co/datasets/prem-research/birdbench",
+    "revision": "4d033eb86e648b20a6cad11fe1c51b46cc0e185d",
+    "format": "SQLite",
+    "reader": "sqlite",
+    "example_paths": [
+      "train/train_databases/craftbeer/craftbeer.sqlite"
+    ],
+    "license_tag": null,
+    "role": "evaluation_only",
+    "split_group": "bird_craftbeer",
+    "slice_key": "Brewery and beer keys",
+    "preparation": "Read only the reviewed craftbeer database. Exclude questions, evidence and gold SQL. Test whether child counts survive ingestion.",
+    "guides": [
+      "04"
+    ]
+  },
+  "BIRDD": {
+    "repo": "ucalyptus/birdbench-duckdb",
+    "url": "https://huggingface.co/datasets/ucalyptus/birdbench-duckdb",
+    "revision": "0b08271112835ce81c7e81609a661b427ef366cd",
+    "format": "DuckDB",
+    "reader": "duckdb",
+    "example_paths": [
+      "train/craftbeer.duckdb"
+    ],
+    "license_tag": null,
+    "role": "evaluation_only",
+    "split_group": "bird_craftbeer",
+    "slice_key": "Same brewery and beer keys",
+    "preparation": "Use the same craftbeer slice as BIRD. Compare key sets, NULL counts and row multisets across engines. Both mirrors stay in one split.",
+    "guides": [
+      "04"
+    ]
+  },
+  "CBDB": {
+    "repo": "cbdb/cbdb-sqlite",
+    "url": "https://huggingface.co/datasets/cbdb/cbdb-sqlite",
+    "revision": "f5a39a064bf3f9be4d2eff42be971e4f76821269",
+    "format": "SQLite in ZIP or 7z",
+    "reader": "archive_sqlite",
+    "example_paths": [
+      "history/cbdb_202612/cbdb_20261212.zip",
+      "latest_ZZZ_tables.7z"
+    ],
+    "license_tag": "other",
+    "role": "design_only",
+    "split_group": "cbdb",
+    "slice_key": "Place and time period",
+    "preparation": "Choose one dated archive and verify its members. Preserve uncertain dates and relationship types. Never combine weekly snapshots as independent people.",
+    "guides": [
+      "08"
+    ]
+  },
+  "WIKT": {
+    "repo": "wave101828228/Kaikki-Wiktionary-Ultimate-SQLite",
+    "url": "https://huggingface.co/datasets/wave101828228/Kaikki-Wiktionary-Ultimate-SQLite",
+    "revision": "1dc8cf7fd5f07bbbaa2cd490aac1b85211be053a",
+    "format": "SQLite",
+    "reader": "sqlite",
+    "example_paths": [
+      "kaikki_ultimate_raw.db"
+    ],
+    "license_tag": "cc-by-sa-3.0",
+    "role": "conditional",
+    "split_group": "wikt",
+    "slice_key": "Language, entry, sense",
+    "preparation": "Inspect entry payloads, retain the enclosing language and entry ID and expand senses separately from translations. Avoid multiplying two arrays.",
+    "guides": [
+      "02"
+    ]
+  },
+  "MB": {
+    "repo": "PGSCOM/musicbrainz-dump-2026-10-17",
+    "url": "https://huggingface.co/datasets/PGSCOM/musicbrainz-dump-2026-10-17",
+    "revision": "c784cc20de56df504f2f971343cbe8d0057c6819",
+    "format": "PostgreSQL dump in tar.bz2",
+    "reader": "postgres_dump",
+    "example_paths": [
+      "mbdump.tar.bz2",
+      "SHA256SUMS"
+    ],
+    "license_tag": "other",
+    "role": "first_wave",
+    "split_group": "mb",
+    "slice_key": "Label and release",
+    "preparation": "Verify the core archive, import with its matching PostgreSQL schema, then join tracks through media. Preserve repeated credits and uncredited labels.",
+    "guides": [
+      "02"
+    ]
+  },
+  "TPCH": {
+    "repo": "pufanyi/TPC-H",
+    "url": "https://huggingface.co/datasets/pufanyi/TPC-H",
+    "revision": "88ca18e4e5cbf0ad28ea2b61afbeb27754ca77b9",
+    "format": "Parquet and pipe-delimited .tbl",
+    "reader": "parquet_or_tbl",
+    "example_paths": [
+      "nation/train-00000-of-00001.parquet",
+      "customer/train-00000-of-00001.parquet",
+      "orders/train-00000-of-00001.parquet",
+      "lineitem/train-00000-of-00003.parquet",
+      "raw_data/nation.tbl"
+    ],
+    "license_tag": null,
+    "role": "evaluation_only",
+    "split_group": "tpch",
+    "slice_key": "Customer and order",
+    "preparation": "Choose one representation and scale. Include the entire lineitem shard set for selected orders. Treat the synthetic TPC-H tables as a benchmark overlap risk. Keep related variants together.",
+    "guides": [
+      "02"
+    ]
+  },
+  "FW": {
+    "repo": "BramVanroy/fineweb-2-duckdbs",
+    "url": "https://huggingface.co/datasets/BramVanroy/fineweb-2-duckdbs",
+    "revision": "f03b0fdbde0b65b2a4e7c4db6a6c6b567b44076b",
+    "format": "DuckDB",
+    "reader": "duckdb",
+    "example_paths": [
+      "fw2-aai_Latn.duckdb",
+      "fw2-aai_Latn_removed.duckdb"
+    ],
+    "license_tag": "odc-by",
+    "role": "design_only",
+    "split_group": "fw",
+    "slice_key": "Language, crawl, document",
+    "preparation": "Keep included and removed identifier sets distinct. Restrict exercises to file inventory or ID reconciliation. These files do not supply document text.",
+    "guides": [
+      "04"
+    ]
+  },
+  "CN": {
+    "repo": "ysenarath/conceptnet-sqlite",
+    "url": "https://huggingface.co/datasets/ysenarath/conceptnet-sqlite",
+    "revision": "eedd3513a8bb1d256b07c1c5d01e1b5875bc52a1",
+    "format": "SQLite",
+    "reader": "sqlite",
+    "example_paths": [
+      "data/conceptnet-v5.7.0.db",
+      "data/conceptnet-v5.7.0-vocab.db"
+    ],
+    "license_tag": "mit",
+    "role": "conditional",
+    "split_group": "cn",
+    "slice_key": "Concept and directed relation",
+    "preparation": "Inspect the vocabulary and assertion databases, keeping edge direction and language. Use the SQLite files for SQL work and omit the separate LevelDB index.",
+    "guides": [
+      "08"
+    ]
+  },
+  "NYC": {
+    "repo": "ManoharHugs/nyc-taxi-2025-duckdb",
+    "url": "https://huggingface.co/datasets/ManoharHugs/nyc-taxi-2025-duckdb",
+    "revision": "621edce4dcc576c3e5b1e9895cb62b7f1f1fdd93",
+    "format": "DuckDB and sample CSV",
+    "reader": "duckdb",
+    "example_paths": [
+      "trips.duckdb",
+      "trip_level_sample_2025.csv"
+    ],
+    "license_tag": null,
+    "role": "conditional",
+    "split_group": "nyc",
+    "slice_key": "Pickup zone and date",
+    "preparation": "Inspect the dimensional tables and their source grain. Remove solved aggregates and preserve zone references. The sample CSV may overlap the database.",
+    "guides": [
+      "02",
+      "07"
+    ]
+  },
+  "NOAA": {
+    "repo": "Anshifkk/noaa-gsod-2011-2020-duckdb-bq042",
+    "url": "https://huggingface.co/datasets/Anshifkk/noaa-gsod-2011-2020-duckdb-bq042",
+    "revision": "3fe9b13dbeacfc11bf3dcf642b60ae32b0e912a3",
+    "format": "DuckDB",
+    "reader": "duckdb",
+    "example_paths": [
+      "noaa_baseline.duckdb"
+    ],
+    "license_tag": "cc0-1.0",
+    "role": "evaluation_only",
+    "split_group": "noaa",
+    "slice_key": "Station and UTC day",
+    "preparation": "Retain station identifiers as text. Preserve field-specific missing sentinels and quality flags. Keep this benchmark mirror out of training.",
+    "guides": [
+      "01"
+    ]
+  },
+  "OFF": {
+    "repo": "openfoodfacts/product-database",
+    "url": "https://huggingface.co/datasets/openfoodfacts/product-database",
+    "revision": "b16727180f905e07ba7d828081d402c5f856b77c",
+    "format": "Parquet",
+    "reader": "parquet",
+    "example_paths": [
+      "food.parquet",
+      "beauty.parquet",
+      "petfood.parquet"
+    ],
+    "license_tag": [
+      "agpl-3.0",
+      "odbl"
+    ],
+    "role": "first_wave",
+    "split_group": "off",
+    "slice_key": "Product code and snapshot",
+    "preparation": "Read food, beauty and pet food separately. Preserve codes as text. Generate independent batch controls before fault injection, or explicitly simulate CDC deliveries.",
+    "guides": [
+      "04",
+      "05"
+    ]
+  },
+  "AMZ": {
+    "repo": "McAuley-Lab/Amazon-Reviews-2023",
+    "url": "https://huggingface.co/datasets/McAuley-Lab/Amazon-Reviews-2023",
+    "revision": "2b6d039ed471f2ba5fd2acb718bf33b0a7e5598e",
+    "format": "JSONL, CSV and Parquet",
+    "reader": "jsonl_or_parquet",
+    "example_paths": [
+      "raw/review_categories/All_Beauty.jsonl",
+      "raw/meta_categories/meta_All_Beauty.jsonl",
+      "raw_meta_All_Beauty/full-00000-of-00001.parquet"
+    ],
+    "license_tag": null,
+    "role": "conditional",
+    "split_group": "amz",
+    "slice_key": "Category and parent product",
+    "preparation": "Select matched review and metadata categories. Keep all variants of a parent product together. Avoid published splits and duplicate representations. Omit unused text.",
+    "guides": [
+      "02"
+    ]
+  },
+  "OSM": {
+    "repo": "wikimedia/linked-openstreetmap-wikidata-wikipedia-wikivoyage",
+    "url": "https://huggingface.co/datasets/wikimedia/linked-openstreetmap-wikidata-wikipedia-wikivoyage",
+    "revision": "52211cd980c87e42273913627f92d080f54d492f",
+    "format": "Parquet",
+    "reader": "parquet",
+    "example_paths": [
+      "links.parquet",
+      "openstreetmap.parquet",
+      "wikidata.parquet",
+      "wikidata_locations.parquet",
+      "wikipedia.parquet",
+      "wikivoyage.parquet"
+    ],
+    "license_tag": [
+      "cc0-1.0",
+      "odbl",
+      "cc-by-sa-4.0"
+    ],
+    "role": "first_wave",
+    "split_group": "osm",
+    "slice_key": "Wikidata item",
+    "preparation": "Select items and retain all related object links and page links. Use object type plus numeric ID and a project-qualified page ID. Aggregate the two link sets independently.",
+    "guides": [
+      "07"
+    ]
+  },
+  "OA": {
+    "repo": "Mearman/OpenAlex",
+    "url": "https://huggingface.co/datasets/Mearman/OpenAlex",
+    "revision": "bdf0ed5753f3f17ec65c83bda8e55b6d2c845bea",
+    "format": "Compressed JSONL and Parquet",
+    "reader": "jsonl_gzip_or_parquet",
+    "example_paths": [
+      "data/institutions/updated_date=2026-03-08/part_0000.jsonl.gz",
+      "data/works/updated_date=2025-07-30/part_0000.jsonl.gz",
+      "data/works/main/works__updated_date=2025-07-30__part_0000.parquet"
+    ],
+    "license_tag": "cc0-1.0",
+    "role": "first_wave",
+    "split_group": "oa",
+    "slice_key": "Work ID and publication year",
+    "preparation": "Use one representation per record. Select a dated shard and rank by publication year. The update partition does not identify the publication year. Retain the full tie group at rank 20.",
+    "guides": [
+      "03"
+    ],
+    "example_sha256": {
+      "data/works/updated_date=2025-07-30/part_0000.jsonl.gz": "5fc7066130c393fa42591eb752f482b42d953f327f0cda24e76a95c754b45455"
+    }
+  },
+  "WD": {
+    "repo": "philippesaade/wikidata",
+    "url": "https://huggingface.co/datasets/philippesaade/wikidata",
+    "revision": "3c43a705de25f60268a1ef343098d3c3464706c7",
+    "format": "Parquet",
+    "reader": "parquet",
+    "example_paths": [
+      "data/chunk_0.parquet",
+      "data/chunk_1.parquet"
+    ],
+    "license_tag": "cc0-1.0",
+    "role": "first_wave",
+    "split_group": "wd",
+    "slice_key": "Entity and property",
+    "preparation": "Normalize selected non-person claims with statement IDs, ranks and qualifiers. Use documented timestamps or label simulated timestamps. Generate the publication policy separately.",
+    "guides": [
+      "08"
+    ]
+  },
+  "SO": {
+    "repo": "mikex86/stackoverflow-posts",
+    "url": "https://huggingface.co/datasets/mikex86/stackoverflow-posts",
+    "revision": "9e791fe8997879cf127e2a0b006bad3484bbda32",
+    "format": "Parquet",
+    "reader": "parquet",
+    "example_paths": [
+      "stackoverflow-posts-00000-of-00058.parquet",
+      "stackoverflow-posts-00001-of-00058.parquet"
+    ],
+    "license_tag": "other",
+    "role": "conditional",
+    "split_group": "so",
+    "slice_key": "Question and its answers",
+    "preparation": "Find the complete parent question even when answers live in another shard. Exclude bodies and identity fields when the task uses only aggregate metadata.",
+    "guides": [
+      "02"
+    ]
+  },
+  "DBLP": {
+    "repo": "jpwahle/dblp-discovery-dataset",
+    "url": "https://huggingface.co/datasets/jpwahle/dblp-discovery-dataset",
+    "revision": "804e72379c1b4abe915e85d087055b893acd2419",
+    "format": "JSONL",
+    "reader": "jsonl",
+    "example_paths": [
+      "papers/papers-00000-of-00001.jsonl"
+    ],
+    "license_tag": [
+      "cc-by-4.0"
+    ],
+    "role": "conditional",
+    "split_group": "dblp",
+    "slice_key": "Publication ID",
+    "preparation": "Read papers before exploding author lists. Preserve author order, use stable identifiers and check overlap with OpenAlex before assigning splits.",
+    "guides": [
+      "02"
+    ]
+  },
+  "BTS": {
+    "repo": "Arimancy/bts-flights-weather",
+    "url": "https://huggingface.co/datasets/Arimancy/bts-flights-weather",
+    "revision": "b6888c82f0036d6927687f8fabe492af11e3d49f",
+    "format": "Parquet and CSV",
+    "reader": "parquet_csv",
+    "example_paths": [
+      "airports_reference.csv",
+      "flights_weather/year=2025/part-0.parquet",
+      "airport_hourly_weather.parquet"
+    ],
+    "license_tag": "cc-by-4.0",
+    "role": "first_wave",
+    "split_group": "bts",
+    "slice_key": "Airport, day and station",
+    "preparation": "Separate flight rows, airport mappings and weather observations. Strip prejoined answers and retain prior readings across day boundaries. Generate partition status separately for recovery.",
+    "guides": [
+      "01",
+      "06"
+    ]
+  },
+  "GH": {
+    "repo": "ibragim-bad/github-repos-metadata-40M",
+    "url": "https://huggingface.co/datasets/ibragim-bad/github-repos-metadata-40M",
+    "revision": "a6c75e3df7c7af2004d6a7789a757a8a005ced7f",
+    "format": "Parquet",
+    "reader": "parquet",
+    "example_paths": [
+      "data/sample-00000-of-00001.parquet",
+      "data/full-00000-of-00006.parquet"
+    ],
+    "license_tag": "mit",
+    "role": "conditional",
+    "split_group": "gh",
+    "slice_key": "Repository ID",
+    "preparation": "Select the sample or full split. Deduplicate by stable ID, retain snapshot identity and avoid inferring a change history from a single observation.",
+    "guides": [
+      "04"
+    ]
+  },
+  "IMDB": {
+    "repo": "ladybugdb/imdb-tsv",
+    "url": "https://huggingface.co/datasets/ladybugdb/imdb-tsv",
+    "revision": "0a2ec9320f0beb372d80be9b165b73e2de7224ce",
+    "format": "Zstandard-compressed CSV",
+    "reader": "csv_zstd",
+    "example_paths": [
+      "name.basics.trimmed.csv.zst",
+      "title.basics.trimmed.csv.zst",
+      "title.principals.trimmed.csv.zst"
+    ],
+    "license_tag": null,
+    "role": "design_only",
+    "split_group": "imdb",
+    "slice_key": "Title ID",
+    "preparation": "Decompress the trimmed CSVs. Inspect the delimiter and null markers. Join titles to principals and names. Keep exercises within those three tables.",
+    "guides": [
+      "02"
+    ]
+  }
+}

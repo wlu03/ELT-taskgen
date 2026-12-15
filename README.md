@@ -50,6 +50,12 @@ These adapters are installed with the project. WikiDBs supplies existing table
 rows; the other sources primarily provide schemas and metadata for synthetic
 data generation.
 
+For additional real-row examples, see the [20 Hugging Face datasets](docs/training_tasks/data-sources.md)
+and [how to add a data loader](docs/training_tasks/adding-a-data-loader.md).
+The [OpenAlex example](examples/huggingface/load_openalex.py) builds development
+inputs for the [dbt repair task](docs/training_tasks/03-dbt-debugging-maintenance.md).
+It leaves the five production intake pools unchanged.
+
 The default [candidate pool](config/candidate_pool.ingest.yaml) lists the source
 entries, prepared artifacts, versions, and file hashes to load. Make sure those
 files are available before running:

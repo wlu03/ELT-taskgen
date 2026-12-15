@@ -87,6 +87,8 @@ Source candidate · [PGSCOM/musicbrainz-dump-2026-10-17](https://huggingface.co/
 
 Project core label, release-label and medium/track relationships. Retain uncredited labels, repeated credits and multi-label releases. Track IDs below are unique track occurrences. Record the repository revision, exact object paths, extraction code, key selection and digest of each output. Treat these columns as a proposed projection. Verify the source schema and allowed use before expansion. The base checkout has five intake pools. Add a reviewed adapter for these rows or begin with a synthetic test fixture.
 
+**Source preparation.** Use the [loader guide](adding-a-data-loader.md) and [inventory](data-sources.md) for `MB`. Example files at [c784cc20](https://huggingface.co/datasets/PGSCOM/musicbrainz-dump-2026-10-17/tree/c784cc20de56df504f2f971343cbe8d0057c6819) include [mbdump.tar.bz2](https://huggingface.co/datasets/PGSCOM/musicbrainz-dump-2026-10-17/blob/c784cc20de56df504f2f971343cbe8d0057c6819/mbdump.tar.bz2), [SHA256SUMS](https://huggingface.co/datasets/PGSCOM/musicbrainz-dump-2026-10-17/blob/c784cc20de56df504f2f971343cbe8d0057c6819/SHA256SUMS).
+
 ### Private design record
 
 The following YAML is proposed authoring metadata for an implementation issue. The existing CLI does not accept it as a five-source intake manifest.

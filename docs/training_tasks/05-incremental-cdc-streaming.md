@@ -83,6 +83,8 @@ Source candidate · [openfoodfacts/product-database](https://huggingface.co/data
 
 Use reviewed product identifiers as anchors. Generate ordered change batches, logical event IDs, explicit deletes, and retries. A static product snapshot cannot supply the change history on its own. Record the repository revision, exact object paths, extraction code, key selection and digest of each output. Treat these columns as a proposed projection. Verify the source schema and allowed use before expansion. The base checkout has five intake pools. Add a reviewed adapter for these rows or begin with a synthetic test fixture.
 
+**Source preparation.** Use the [loader guide](adding-a-data-loader.md) and [inventory](data-sources.md) for `OFF`. Example files at [b1672718](https://huggingface.co/datasets/openfoodfacts/product-database/tree/b16727180f905e07ba7d828081d402c5f856b77c) include [food.parquet](https://huggingface.co/datasets/openfoodfacts/product-database/blob/b16727180f905e07ba7d828081d402c5f856b77c/food.parquet). Generate the changes explicitly. A single product snapshot supplies no delivery order.
+
 ### Private design record
 
 The following YAML is proposed authoring metadata for an implementation issue. The existing CLI does not accept it as a five-source intake manifest.

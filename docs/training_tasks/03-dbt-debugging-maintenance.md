@@ -139,6 +139,8 @@ Source candidate · [Mearman/OpenAlex](https://huggingface.co/datasets/Mearman/O
 
 Project works with integer year, nonnegative citations and a stable unique work ID. Reuse the DE-062 tie cases. Select years with both long and short lists. Record the repository revision, exact object paths, extraction code, key selection and digest of each output. Treat these columns as a proposed projection. Verify the source schema and allowed use before expansion. The base checkout has five intake pools. Add a reviewed adapter for these rows or begin with a synthetic test fixture.
 
+**Source preparation.** Use the [loader guide](adding-a-data-loader.md) and [inventory](data-sources.md) for `OA`. Example files at [bdf0ed57](https://huggingface.co/datasets/Mearman/OpenAlex/tree/bdf0ed5753f3f17ec65c83bda8e55b6d2c845bea) include [part_0000.jsonl.gz](https://huggingface.co/datasets/Mearman/OpenAlex/blob/bdf0ed5753f3f17ec65c83bda8e55b6d2c845bea/data/works/updated_date%3D2025-07-30/part_0000.jsonl.gz). The [runnable example](../../examples/huggingface/load_openalex.py) prepares the development records for this exercise.
+
 ### Private design record
 
 The following YAML is proposed authoring metadata for an implementation issue. The existing CLI does not accept it as a five-source intake manifest.

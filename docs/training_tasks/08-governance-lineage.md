@@ -88,6 +88,8 @@ Source candidate · [philippesaade/wikidata](https://huggingface.co/datasets/phi
 
 Choose non-person items. Normalize selected statements and create a synthetic per-property publication policy. Use harmless placeholders for deliberately suppressed fields. The policy is an exercise fixture. Record the repository revision, exact object paths, extraction code, key selection and digest of each output. Treat these columns as a proposed projection. Verify the source schema and allowed use before expansion. The base checkout has five intake pools. Add a reviewed adapter for these rows or begin with a synthetic test fixture.
 
+**Source preparation.** Use the [loader guide](adding-a-data-loader.md) and [inventory](data-sources.md) for `WD`. Example files at [3c43a705](https://huggingface.co/datasets/philippesaade/wikidata/tree/3c43a705de25f60268a1ef343098d3c3464706c7) include [chunk_0.parquet](https://huggingface.co/datasets/philippesaade/wikidata/blob/3c43a705de25f60268a1ef343098d3c3464706c7/data/chunk_0.parquet).
+
 ### Private design record
 
 The following YAML is proposed authoring metadata for an implementation issue. The existing CLI does not accept it as a five-source intake manifest.

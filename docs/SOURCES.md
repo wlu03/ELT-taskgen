@@ -19,6 +19,10 @@ this repository. The five source-pool logs linked below are maintainer-local:
 they quote hidden test material (reference solutions, graded population rows
 and population conditions) and model transcripts.
 
+## Additional source candidates
+
+See the [Hugging Face inventory](training_tasks/data-sources.md) for 20 candidate datasets and the [loader walkthrough](training_tasks/adding-a-data-loader.md) for a runnable OpenAlex projection and the steps to register a new source pool. The projection is a development example. The five historical pools and the measurement-only anchor retain their original roles.
+
 ## Current contract and five historical releases
 
 In this document, "runnable" means that ingest succeeds. All five task-source

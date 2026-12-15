@@ -145,6 +145,8 @@ Source candidate · [wikimedia/linked-openstreetmap-wikidata-wikipedia-wikivoyag
 
 Project complete sets of linked elements and pages for selected Wikidata items. Construct high-cardinality groups for the skew test. Preserve OSM element type alongside its ID. Record the repository revision, exact object paths, extraction code, key selection and digest of each output. Treat these columns as a proposed projection. Verify the source schema and allowed use before expansion. The base checkout has five intake pools. Add a reviewed adapter for these rows or begin with a synthetic test fixture.
 
+**Source preparation.** Use the [loader guide](adding-a-data-loader.md) and [inventory](data-sources.md) for `OSM`. Example files at [52211cd9](https://huggingface.co/datasets/wikimedia/linked-openstreetmap-wikidata-wikipedia-wikivoyage/tree/52211cd980c87e42273913627f92d080f54d492f) include [links.parquet](https://huggingface.co/datasets/wikimedia/linked-openstreetmap-wikidata-wikipedia-wikivoyage/blob/52211cd980c87e42273913627f92d080f54d492f/links.parquet), [openstreetmap.parquet](https://huggingface.co/datasets/wikimedia/linked-openstreetmap-wikidata-wikipedia-wikivoyage/blob/52211cd980c87e42273913627f92d080f54d492f/openstreetmap.parquet), [wikipedia.parquet](https://huggingface.co/datasets/wikimedia/linked-openstreetmap-wikidata-wikipedia-wikivoyage/blob/52211cd980c87e42273913627f92d080f54d492f/wikipedia.parquet).
+
 ### Private design record
 
 The following YAML is proposed authoring metadata for an implementation issue. The existing CLI does not accept it as a five-source intake manifest.

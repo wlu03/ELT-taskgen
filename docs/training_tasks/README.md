@@ -4,6 +4,10 @@ Build one runnable ELT project per assignment. Give the solver a small developme
 
 Each guide contains an agent-facing brief, exact source descriptions and model YAML, a generator implementation plan, an executable DuckDB fixture, expected rows, deliberately incorrect alternatives, scoring criteria and three extensions. Start with [the complete pipeline](01-end-to-end-elt.md) for a new build or [the ranking repair](03-dbt-debugging-maintenance.md) for a seeded project.
 
+## Choose a source
+
+Start with the [20 Hugging Face repositories](data-sources.md) for dataset links, pinned revisions and sampling rules. Follow [Add a data loader](adding-a-data-loader.md) to run the [OpenAlex reader](../../examples/huggingface/load_openalex.py) and see how a production adapter would connect to the catalog, populations, registration and grading. The [machine-readable inventory](../../examples/huggingface/sources.json) contains example paths for all 20 datasets.
+
 ## Choose a guide
 
 The allocation is a proposed first 100 tasks. The repository contains the designs and synthetic examples. No live service, released benchmark or completed training run is implied.
