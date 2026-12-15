@@ -1,0 +1,80 @@
+# ELT training task implementation guides
+
+Build one runnable ELT project per assignment. Give the solver a small development environment, a business ticket and the required mart definitions. Keep hidden data, answer keys and grading instructions outside the solver mount.
+
+Each guide contains an agent-facing brief, exact source descriptions and model YAML, a generator implementation plan, an executable DuckDB fixture, expected rows, deliberately incorrect alternatives, scoring criteria and three extensions. Start with [the complete pipeline](01-end-to-end-elt.md) for a new build or [the ranking repair](03-dbt-debugging-maintenance.md) for a seeded project.
+
+## Choose a guide
+
+The allocation is a proposed first 100 tasks. The repository contains the designs and synthetic examples. No live service, released benchmark or completed training run is implied.
+
+| Guide | Example task | Slots | First deliverable |
+| --- | --- | --- | --- |
+| [01 · End-to-end ELT](01-end-to-end-elt.md) | `bts_flight_weather` | 25 | Join three sources and publish two time-aware reports |
+| [02 · SQL, analytics and dimensional modeling](02-analytics-dimensional-modeling.md) | `mb_label_activity` | 20 | Count releases and tracks at the label grain |
+| [03 · dbt debugging, maintenance and refactoring](03-dbt-debugging-maintenance.md) | `oa_top_works` | 15 | Repair a top-20 report while retaining annual totals |
+| [04 · Data quality and reconciliation](04-data-quality-reconciliation.md) | `off_load_quality` | 10 | Reconcile independent controls with all received rows |
+| [05 · Incremental loading, CDC and streaming](05-incremental-cdc-streaming.md) | `off_product_changes` | 10 | Reconstruct catalog state at each receipt boundary |
+| [06 · Orchestration and recovery](06-orchestration-recovery.md) | `bts_daily_backfill` | 8 | Plan selective repairs and produce corrected totals |
+| [07 · Performance and storage optimization](07-performance-storage.md) | `osm_link_report` | 7 | Reduce join work while retaining exact results |
+| [08 · Governance, lineage and specialized tasks](08-governance-lineage.md) | `wd_public_attributes` | 5 | Publish approved values and their exact provenance |
+
+## Implementation order
+
+1. **Build the shared adapter and reference path.** Start with 01, 02 and 04. Use the inline synthetic fixtures to develop the model logic before connecting to real source snapshots. Preserve existing five-source intake checks. The proposed Hugging Face projections require a separately reviewed adapter.
+2. **Add starter projects.** Implement 03 with a reproducible failing starter and an unrelated regression report. Give the solver explicit permission to edit the supplied dbt code.
+3. **Add table-based tasks.** Implement 05, 06 and 08 against the existing mart comparator. Label the resulting capabilities as history reconstruction, backfill planning and output-policy checks.
+4. **Add execution evidence.** Enable 07 only after timing has been calibrated. Add separate replay, recovery and access-control runners when measuring actual side effects. Keep their scores distinguishable from the original ELT reward.
+
+## Shared implementation contract
+
+The base revisions reviewed were [ELT-taskgen at ece00e6](https://github.com/wlu03/ELT-taskgen/tree/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc) and [ELT-Environment at 7b499e7](https://github.com/wlu03/ELT-Environment/tree/7b499e7b390cab83b896426f1b774e732f1d152c). Paths in individual guides are relative to these checkouts.
+
+### The solver workspace
+
+| Installed path | Contents | Solver access |
+| --- | --- | --- |
+| `/workspace/config.yaml` | Declared inputs, connector definitions, destination and scoped settings | Read |
+| `/workspace/documentation/README.md` | Task instructions, delivery constraints and relationships | Read |
+| `/workspace/documentation/` | Connector, connection and job guidance | Read |
+| `/workspace/schemas/*.csv` | Input column names and descriptions | Read |
+| `/workspace/data_model.yaml` | Target grain, field semantics and tie rules | Read |
+| `/workspace/check_job_status.py` and `profiles.yml` | Runtime helper and installed dbt profile | Harness-managed |
+| `/workspace/elt/main.tf` | Terraform starter | Preserve provider and add configuration |
+| `/workspace/elt/dbt_project.yml` and `models/` | One dbt project with source declarations and model SQL | Create or edit |
+
+Use the [combined export](../TWO_STAGE_RLVR_CONTRACT.md) with a single task ID. Publish only the solver instructions and required inputs in the installed public tree. The running example uses the [DuckDB worker conventions](https://github.com/wlu03/ELT-Environment/blob/7b499e7b390cab83b896426f1b774e732f1d152c/src/elt_environment/agent_worker.py#L40-L66). Cloud destination namespaces and the [local artifact proxy](../INTERFACES.md) have their own contracts.
+
+### Authoring work
+
+| Step | Implementation point | Required result |
+| --- | --- | --- |
+| Source intake | [adapters](../../src/elt_taskgen/adapters) and [provenance](../../src/elt_taskgen/provenance.py) | Typed inputs, bounded complete groups, snapshot digest and legitimate source identity |
+| Eligibility | [recipe assignment](../../src/elt_taskgen/generation/recipe_assignment.py) | Check required roles, key types and relationship grain before selection |
+| Planning | [registry](../../src/elt_taskgen/generation/recipe_registry.py) and [admission](../../src/elt_taskgen/generation/recipe_admission.py) | Validated plans and at least one distinguishing example for every required wrong implementation |
+| Gold | [reference solution](../../src/elt_taskgen/reference/solution.py) and [gold](../../src/elt_taskgen/reference/gold.py) | Deterministic outputs for every population and an independent check |
+| Installation | [exporter](../../src/elt_taskgen/export/eltbench.py) and [workspace](../../src/elt_taskgen/training/workspace.py) | Immutable public specification, editable project and fresh isolated attempts |
+| Replay | [artifact collector](https://github.com/wlu03/ELT-Environment/blob/7b499e7b390cab83b896426f1b774e732f1d152c/src/elt_environment/runner.py#L219-L261) and [DuckDB grader](https://github.com/wlu03/ELT-Environment/blob/7b499e7b390cab83b896426f1b774e732f1d152c/src/elt_environment/duckdb_grader.py#L480-L582) | One submitted project replayed privately, valid EL and T metrics and any declared additional evidence |
+
+For every new recipe, validate the bindings, construct the counterexample rows, build the planned marts and certify their effects. A multi-mart case can require an explicit multi-output builder. The single-family recipe path can append an extra mart to an existing task. Assert the final set of graded models and preserve ordering for dependencies. Do not add unapproved fields to the existing manifest or task schema. The private YAML in each guide names proposed orchestration options.
+
+### Data isolation and acceptance
+
+- Keep the examples in this documentation out of training and evaluation. Source a disjoint held-out population after pinning terms, revisions and component provenance. Group related templates, mirrors and solution-equivalent variants before splitting.
+- Let the solver exercise a development fixture. Reserve primary, resampled, counterfactual and stress fixtures for fresh private replay. One task with five populations still counts once.
+- Require a working trusted solution. Check that every intended wrong implementation fails a relevant case and that unrelated valid alternatives remain eligible. Separate infrastructure failures from candidate failures.
+- The generated-bundle evaluator gates transformation credit on EL success. Each mart must match on all four hidden populations to count. The reward is `(EL + T) / 2`. Record the objective-specific pass separately. A metric cannot establish performance or recovery without observing the relevant execution.
+- Log the instance ID, source revision and digest, family and split, declared objective, starter digest, reference digest, grader version, valid-label status, EL, T and objective metrics. Keep grader data outside solver messages and training inputs.
+
+### Local verification
+
+In each guide, run **Run this check** from the repository root with Python 3.11+ and uv. The check extracts the inline SQL and expected JSON, executes in memory, and compares ordered columns and unordered rows including duplicates. It does not require a model API or external warehouse. Inspect executable documentation before running it.
+
+Use these commands to check the existing generator interfaces.
+
+```bash
+uv sync --frozen
+.venv/bin/python -m unittest tests.test_recipe_registry tests.test_recipe_admission tests.test_export tests.test_public_specification
+```
+
+These existing tests cover shared generator behavior. Implement the task-specific tests in each guide before marking any proposed recipe ready.
