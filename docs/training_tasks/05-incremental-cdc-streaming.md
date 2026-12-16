@@ -85,6 +85,8 @@ Use reviewed product identifiers as anchors. Generate ordered change batches, lo
 
 **Source preparation.** Use the [loader guide](adding-a-data-loader.md) and [inventory](data-sources.md) for `OFF`. Example files at [b1672718](https://huggingface.co/datasets/openfoodfacts/product-database/tree/b16727180f905e07ba7d828081d402c5f856b77c) include [food.parquet](https://huggingface.co/datasets/openfoodfacts/product-database/blob/b16727180f905e07ba7d828081d402c5f856b77c/food.parquet). Generate the changes explicitly. A single product snapshot supplies no delivery order.
 
+[Recipe design](10-task-recipe-generation.md) · [Difficulty criteria](11-difficulty-scoring.md) · [Mutation tests](12-mutation-generation.md) · [Stage verification](16-verifier-architecture.md)
+
 ### Private design record
 
 The following YAML is proposed authoring metadata for an implementation issue. The existing CLI does not accept it as a five-source intake manifest.
@@ -115,13 +117,13 @@ source: openfoodfacts/product-database
 Work from `src/elt_taskgen/` in this repository. Existing files are linked at the reviewed revision.
 
 - Define typed tables, keys, relationships, backend assignments and output models in a validated [`TaskIR`](https://github.com/wlu03/ELT-taskgen/blob/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc/src/elt_taskgen/models.py). Record the source identity and allowlist separately. Use `off_product_changes` only as the example ID. Give distinct accepted instances reproducible IDs.
-- Add the proposed recipe `catalog_at_batch_v1` to [the registry](https://github.com/wlu03/ELT-taskgen/blob/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc/src/elt_taskgen/generation/recipe_registry.py) and an explicit typed eligibility check in [recipe assignment](https://github.com/wlu03/ELT-taskgen/blob/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc/src/elt_taskgen/generation/recipe_assignment.py). Reject incomplete schemas before SQL generation.
+- Add `catalog_at_batch_v1` to the [opt-in training registry](10-task-recipe-generation.md) and define a typed eligibility check following [recipe assignment](https://github.com/wlu03/ELT-taskgen/blob/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc/src/elt_taskgen/generation/recipe_assignment.py). Reject incomplete schemas before SQL generation.
 - Implement the operation plan, mutation builder and distinguishing examples alongside [the recipe families](https://github.com/wlu03/ELT-taskgen/blob/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc/src/elt_taskgen/generation/recipe_admission.py). Validate the exact target set. Keep supporting reports out of the declared stage list.
 - Rebuild the [reference solution](https://github.com/wlu03/ELT-taskgen/blob/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc/src/elt_taskgen/reference/solution.py), regenerate the public specification and [freeze expected results](https://github.com/wlu03/ELT-taskgen/blob/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc/src/elt_taskgen/reference/gold.py) after finalizing the plans. Export through [the combined exporter](https://github.com/wlu03/ELT-taskgen/blob/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc/src/elt_taskgen/export/eltbench.py) and verify the installed public files.
 
 ### Additional execution requirements
 
-For live mode publish a new model called `catalog_current` with the same state columns except `batch_no`. Specify a development command to advance a batch. Test an interrupted commit, a restart from the last committed cursor, a repeated delivery and an empty delivery. Compare before and after state plus the write log. Reject full rebuilds only when the ticket disallows them and the runtime can observe them. Issue no live-streaming score for the snapshot exercise.
+For [live mode](16-verifier-architecture.md#execution-contracts-for-the-two-live-pilots) publish `catalog_current` with the same state columns except `batch_no`, adding `winning_changed_utc`. Publish `next_cursor` with a single `batch_no` integer. Specify a development command to advance a batch. Test an interrupted commit, a restart from the last committed cursor, a repeated delivery and an empty delivery. Compare before and after state plus the write log. Reject full rebuilds only when the ticket disallows them and the runtime can observe them. Issue no live-streaming score for the snapshot exercise.
 
 ## 3. Verify the business logic locally
 

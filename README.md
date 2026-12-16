@@ -56,6 +56,9 @@ The [OpenAlex example](examples/huggingface/load_openalex.py) builds development
 inputs for the [dbt repair task](docs/training_tasks/03-dbt-debugging-maintenance.md).
 It leaves the five production intake pools unchanged. The [training guides](docs/training_tasks/README.md#binary-stage-rewards)
 define the proposed binary stages and give a scoring example for each task family.
+Start with the [implementation roadmap](docs/training_tasks/18-implementation-roadmap.md)
+for the first pilot, [100 proposed task ideas](docs/training_tasks/recipe-backlog.md)
+and [hard-task selection](docs/training_tasks/14-deterministic-selection.md).
 
 The default [candidate pool](config/candidate_pool.ingest.yaml) lists the source
 entries, prepared artifacts, versions, and file hashes to load. Make sure those

@@ -6,6 +6,8 @@ A **reader** converts a pinned upstream file into typed records. A **task adapte
 
 The runnable example below implements the reader and development inputs for [guide 03](03-dbt-debugging-maintenance.md). Sections 3 and 4 describe the additional work to register a new production source pool. The existing five-pool commands still use their original source set.
 
+For the planned production path, read the [source qualification rules](09-source-profiling.md), [opt-in recipe design](10-task-recipe-generation.md) and [pilot acceptance run](18-implementation-roadmap.md#first-pilot-acceptance-run).
+
 ## 1. Run the OpenAlex loader
 
 Run the following from the repository root on `workbranch` with uv and Python 3.11+. Choose an unused output directory.

@@ -94,6 +94,8 @@ Group flights by UTC day. Generate distinct requested dates and a synthetic part
 
 **Source preparation.** Use the [loader guide](adding-a-data-loader.md) and [inventory](data-sources.md) for `BTS`. Example files at [b6888c82](https://huggingface.co/datasets/Arimancy/bts-flights-weather/tree/b6888c82f0036d6927687f8fabe492af11e3d49f) include [part-0.parquet](https://huggingface.co/datasets/Arimancy/bts-flights-weather/blob/b6888c82f0036d6927687f8fabe492af11e3d49f/flights_weather/year%3D2025/part-0.parquet). The job history and failed partitions are simulated.
 
+[Recipe design](10-task-recipe-generation.md) · [Difficulty criteria](11-difficulty-scoring.md) · [Mutation tests](12-mutation-generation.md) · [Stage verification](16-verifier-architecture.md)
+
 ### Private design record
 
 The following YAML is proposed authoring metadata for an implementation issue. The existing CLI does not accept it as a five-source intake manifest.
@@ -125,13 +127,13 @@ source: Arimancy/bts-flights-weather
 Work from `src/elt_taskgen/` in this repository. Existing files are linked at the reviewed revision.
 
 - Define typed tables, keys, relationships, backend assignments and output models in a validated [`TaskIR`](https://github.com/wlu03/ELT-taskgen/blob/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc/src/elt_taskgen/models.py). Record the source identity and allowlist separately. Use `bts_daily_backfill` only as the example ID. Give distinct accepted instances reproducible IDs.
-- Add the proposed recipe `selective_backfill_v1` to [the registry](https://github.com/wlu03/ELT-taskgen/blob/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc/src/elt_taskgen/generation/recipe_registry.py) and an explicit typed eligibility check in [recipe assignment](https://github.com/wlu03/ELT-taskgen/blob/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc/src/elt_taskgen/generation/recipe_assignment.py). Reject incomplete schemas before SQL generation.
+- Add `selective_backfill_v1` to the [opt-in training registry](10-task-recipe-generation.md) and define a typed eligibility check following [recipe assignment](https://github.com/wlu03/ELT-taskgen/blob/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc/src/elt_taskgen/generation/recipe_assignment.py). Reject incomplete schemas before SQL generation.
 - Implement the operation plan, mutation builder and distinguishing examples alongside [the recipe families](https://github.com/wlu03/ELT-taskgen/blob/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc/src/elt_taskgen/generation/recipe_admission.py). This example needs multiple outputs. The standard family helper appends a single mart. Build or extend the complete ordered mart list together, validate dependencies and test that each defect changes a graded output. Avoid extra unrelated default marts.
 - Rebuild the [reference solution](https://github.com/wlu03/ELT-taskgen/blob/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc/src/elt_taskgen/reference/solution.py), regenerate the public specification and [freeze expected results](https://github.com/wlu03/ELT-taskgen/blob/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc/src/elt_taskgen/reference/gold.py) after finalizing the plans. Export through [the combined exporter](https://github.com/wlu03/ELT-taskgen/blob/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc/src/elt_taskgen/export/eltbench.py) and verify the installed public files.
 
 ### Additional execution requirements
 
-Start with an executor that consumes the mart rows through a fixed API. To evaluate agent-authored Airflow DAGs, add a separate isolated Python artifact collector, pinned scheduler and run-history verifier. An agent running the current SQL-only planning task cannot demonstrate that a DAG was repaired.
+Start with the [live executor](16-verifier-architecture.md#execution-contracts-for-the-two-live-pilots) that consumes the mart rows through a fixed API. To evaluate agent-authored Airflow DAGs, add a separate isolated Python artifact collector, pinned scheduler and run-history verifier. An agent running the current SQL-only planning task cannot demonstrate that a DAG was repaired.
 
 ## 3. Verify the business logic locally
 

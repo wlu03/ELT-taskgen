@@ -89,6 +89,8 @@ Project core label, release-label and medium/track relationships. Retain uncredi
 
 **Source preparation.** Use the [loader guide](adding-a-data-loader.md) and [inventory](data-sources.md) for `MB`. Example files at [c784cc20](https://huggingface.co/datasets/PGSCOM/musicbrainz-dump-2026-10-17/tree/c784cc20de56df504f2f971343cbe8d0057c6819) include [mbdump.tar.bz2](https://huggingface.co/datasets/PGSCOM/musicbrainz-dump-2026-10-17/blob/c784cc20de56df504f2f971343cbe8d0057c6819/mbdump.tar.bz2), [SHA256SUMS](https://huggingface.co/datasets/PGSCOM/musicbrainz-dump-2026-10-17/blob/c784cc20de56df504f2f971343cbe8d0057c6819/SHA256SUMS).
 
+[Recipe design](10-task-recipe-generation.md) · [Difficulty criteria](11-difficulty-scoring.md) · [Mutation tests](12-mutation-generation.md) · [Stage verification](16-verifier-architecture.md)
+
 ### Private design record
 
 The following YAML is proposed authoring metadata for an implementation issue. The existing CLI does not accept it as a five-source intake manifest.
@@ -119,7 +121,7 @@ source: PGSCOM/musicbrainz-dump-2026-10-17
 Work from `src/elt_taskgen/` in this repository. Existing files are linked at the reviewed revision.
 
 - Define typed tables, keys, relationships, backend assignments and output models in a validated [`TaskIR`](https://github.com/wlu03/ELT-taskgen/blob/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc/src/elt_taskgen/models.py). Record the source identity and allowlist separately. Use `mb_label_activity` only as the example ID. Give distinct accepted instances reproducible IDs.
-- Add the proposed recipe `label_activity_v1` to [the registry](https://github.com/wlu03/ELT-taskgen/blob/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc/src/elt_taskgen/generation/recipe_registry.py) and an explicit typed eligibility check in [recipe assignment](https://github.com/wlu03/ELT-taskgen/blob/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc/src/elt_taskgen/generation/recipe_assignment.py). Reject incomplete schemas before SQL generation.
+- Add `label_activity_v1` to the [opt-in training registry](10-task-recipe-generation.md) and define a typed eligibility check following [recipe assignment](https://github.com/wlu03/ELT-taskgen/blob/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc/src/elt_taskgen/generation/recipe_assignment.py). Reject incomplete schemas before SQL generation.
 - Implement the operation plan, mutation builder and distinguishing examples alongside [the recipe families](https://github.com/wlu03/ELT-taskgen/blob/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc/src/elt_taskgen/generation/recipe_admission.py). Validate the exact target set. Keep supporting reports out of the declared stage list.
 - Rebuild the [reference solution](https://github.com/wlu03/ELT-taskgen/blob/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc/src/elt_taskgen/reference/solution.py), regenerate the public specification and [freeze expected results](https://github.com/wlu03/ELT-taskgen/blob/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc/src/elt_taskgen/reference/gold.py) after finalizing the plans. Export through [the combined exporter](https://github.com/wlu03/ELT-taskgen/blob/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc/src/elt_taskgen/export/eltbench.py) and verify the installed public files.
 

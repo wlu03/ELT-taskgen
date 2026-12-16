@@ -1,0 +1,75 @@
+# Proposed training-run-v1. This is a planning input, outside the legacy CLI.
+# Values are pilot choices. No live execution or spending is authorized here.
+schema_version: training-run-v1
+seed: 42
+execution: plan_only
+pilot:
+  category: quality
+  source_id: "OFF"
+  recipe_id: delivery_controls_v1
+  mode: combined
+  max_candidates: 1
+  stages: [detection, reconciliation]
+  required_marts: [row_disposition, batch_balance]
+  root_count: 128
+  primary_expected: [16, 16, 16]
+  primary_received: [16, 15, 17]
+targets:
+  elt:           {count: 25, mode: combined,          initial_sources: ["BTS", "MB", "OA", "OFF", "OSM", "WD"]}
+  analytics:     {count: 20, mode: combined,          initial_sources: ["MB", "OA", "BTS", "OFF", "OSM", "WD"]}
+  dbt_repair:    {count: 15, mode: seeded_regression, initial_sources: ["OA", "MB", "BTS", "OFF", "OSM", "WD"]}
+  quality:       {count: 10, mode: combined,          initial_sources: ["OFF", "BTS", "MB", "OA", "OSM", "WD"]}
+  incremental:   {count: 10, mode: live_cdc,          initial_sources: ["OFF", "BTS", "OA", "MB", "OSM", "WD"]}
+  orchestration: {count: 8,  mode: live_recovery,     initial_sources: ["BTS", "OFF", "MB", "OA", "OSM", "WD"]}
+  optimization:  {count: 7,  mode: timed_regression,  initial_sources: ["OSM", "BTS", "OA", "OFF", "MB", "WD"]}
+  governance:    {count: 5,  mode: policy_output,     initial_sources: ["WD", "OFF", "BTS", "OA", "OSM"]}
+planning:
+  candidate_multiplier: 10
+  fixture_constructions: 3
+  validation_fraction: 0.10
+  max_per_cluster: 1
+  min_feature_hits: 6
+  features_per_profile: 8
+  allow_band_substitution: false
+  allow_mode_substitution: false
+  allow_partial_release: false
+calibration:
+  roster_path: config/agents.yaml
+  include_optional_tiers: false
+  slots_per_tier: [8, 8, 4]
+  valid_attempts: 20
+  min_full_solves: 1
+  max_full_solves: 6
+  retries_per_invalid_slot: 2
+  harness: swe
+  destination: duckdb
+  max_turns: 100
+  context_tokens: 65536
+  response_tokens: 8192
+  wall_seconds: 7200
+  authorized_budget_usd: 0
+  max_attempt_cost_usd: 0
+  max_new_candidates_per_round: 25
+timing:
+  warmups: 1
+  paired_runs: 7
+  max_candidate_to_baseline_percent: 80
+  max_baseline_drift_percent: 5
+limits:
+  max_report_rows: 100000
+  # Proposed initial per-worker ceilings for the OFF pilot only.
+  pilot_input_bytes: 10737418240
+  pilot_decompressed_bytes: 68719476736
+  pilot_scan_rows: 20000000
+  pilot_temp_bytes: 17179869184
+  pilot_memory_bytes: 4294967296
+  pilot_profile_wall_seconds: 3600
+# Required before execution, supplied as reviewed immutable local manifests.
+locks:
+  source_manifest: null
+  source_reviews: null
+  split_manifest: null
+  protected_index: null
+  recipe_catalog: null
+  runner_manifest: null
+  solver_manifest: null

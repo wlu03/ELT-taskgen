@@ -2,9 +2,28 @@
 
 Build one runnable ELT project per assignment. Give the solver a small development environment, a business ticket and the required mart definitions. Keep hidden data, answer keys and grading instructions outside the solver mount.
 
-Each guide contains an agent-facing brief, exact source descriptions and model YAML, a generator implementation plan, an executable DuckDB fixture, expected rows, deliberately incorrect alternatives, scoring criteria and three extensions. Start with [the complete pipeline](01-end-to-end-elt.md) for a new build or [the ranking repair](03-dbt-debugging-maintenance.md) for a seeded project.
+Guides 01–08 each contain an agent-facing brief, exact source descriptions and model YAML, a generator implementation plan, an executable DuckDB fixture, expected rows, deliberately incorrect alternatives, scoring criteria and three extensions. Start with [the complete pipeline](01-end-to-end-elt.md) for a new build or [the ranking repair](03-dbt-debugging-maintenance.md) for a seeded project.
 
 [Binary stage rewards](#binary-stage-rewards) · [Guide index](#choose-a-guide) · [Local verification](#local-verification)
+
+## Before development
+
+**Start with [18 · Implementation roadmap](18-implementation-roadmap.md).** Build [04 · Open Food Facts reconciliation](04-data-quality-reconciliation.md) end to end first. Its two reports expose different errors even when the total number of rows agrees. Use the [100 proposed task ideas](recipe-backlog.md) to expand beyond that pilot. The [example YAML](training-plan.example.yaml) is an offline design input for a future command.
+
+| Guide | Engineering decision |
+| --- | --- |
+| [09 · Source profiling](09-source-profiling.md) | Which records and relationships can a recipe safely use? |
+| [10 · Task recipes](10-task-recipe-generation.md) | How does a source binding produce a ticket, five populations and an answer key? |
+| [11 · Difficulty](11-difficulty-scoring.md) | Which eight observable conditions apply to each worked recipe? |
+| [12 · Mutation testing](12-mutation-generation.md) | Can the verifier accept different correct solutions and reject each target mistake? |
+| [13 · Calibration](13-empirical-calibration.md) | How often do pinned agents solve the entire ticket? |
+| [14 · Deterministic selection](14-deterministic-selection.md) | Which hard tasks fill the most slots without reusing a cluster? |
+| [15 · Split isolation](15-deduplication-contamination.md) | Which inputs and solutions must stay together or outside training? |
+| [16 · Verifier architecture](16-verifier-architecture.md) | What evidence proves that each stage passed? |
+| [17 · Corpus generation](17-corpus-generation.md) | How are inputs, IDs, retries, budget, artifacts and release decisions reproduced? |
+| [18 · Roadmap](18-implementation-roadmap.md) | Which work packages can start now, and what must each demonstrate? |
+
+The proposed pilot sends candidates with at least six of eight verified features to calibration. Candidates with one to six complete solves in 20 valid attempts meet the empirical threshold. Zero solves requires feasibility review. Rank only eligible candidates within the requested modes. A shortage stays visible. These choices govern **task selection**. The [stage average](#binary-stage-rewards) governs **agent reward**.
 
 ## Choose a source
 
@@ -12,7 +31,7 @@ Start with the [20 Hugging Face repositories](data-sources.md) for dataset links
 
 ## Choose a guide
 
-The allocation is a proposed first 100 tasks. The repository contains the designs and synthetic examples. No live service, released benchmark or completed training run is implied.
+The allocation is a proposed first 100 training tasks. For 05 and 06, the first deliverables below are static prototypes. The [full target](17-corpus-generation.md) requires live execution for those 18 slots. The repository contains the designs and synthetic examples. No live service, released benchmark or completed training run is implied.
 
 | Guide | Example task | Slots | First deliverable |
 | --- | --- | --- | --- |
@@ -100,9 +119,9 @@ This section specifies the training design. The [current DuckDB grader](https://
 
 ## Implementation order
 
-1. **Build the shared adapter and reference path.** Start with 01, 02 and 04. Use the inline synthetic fixtures to develop the model logic before connecting to real source snapshots. Preserve existing five-source intake checks. The proposed Hugging Face projections require a separately reviewed adapter.
+1. **Build the shared adapter and reference path.** Start with 04, then implement 01 and 02. Use the inline synthetic fixtures to develop the model logic before connecting to real source snapshots. Preserve existing five-source intake checks. The proposed Hugging Face projections require a separately reviewed adapter.
 2. **Add starter projects.** Implement 03 with a reproducible failing starter and an unrelated regression report. Give the solver explicit permission to edit the supplied dbt code.
-3. **Add table-based tasks.** Implement 05, 06 and 08 against the existing mart comparator. Label the resulting capabilities as history reconstruction, backfill planning and output-policy checks.
+3. **Add table-based tasks.** Implement the table versions of 05, 06 and 08 with typed comparison and supplemental empty cases. Label the resulting capabilities as history reconstruction, backfill planning and output-policy checks.
 4. **Add execution evidence.** Enable 07 only after timing has been calibrated. Add separate replay, recovery and access-control runners when measuring actual side effects. Keep their scores distinguishable from the original ELT reward.
 
 ## Shared implementation contract
@@ -135,7 +154,7 @@ Use the [combined export](../TWO_STAGE_RLVR_CONTRACT.md) with a single task ID. 
 | Installation | [exporter](../../src/elt_taskgen/export/eltbench.py) and [workspace](../../src/elt_taskgen/training/workspace.py) | Immutable public specification, editable project and fresh isolated attempts |
 | Replay | [artifact collector](https://github.com/wlu03/ELT-Environment/blob/7b499e7b390cab83b896426f1b774e732f1d152c/src/elt_environment/runner.py#L219-L261) and [DuckDB grader](https://github.com/wlu03/ELT-Environment/blob/7b499e7b390cab83b896426f1b774e732f1d152c/src/elt_environment/duckdb_grader.py#L480-L582) | One submitted project replayed privately, valid EL and T metrics and any declared additional evidence |
 
-For every new recipe, validate the bindings, construct the counterexample rows, build the planned marts and certify their effects. A multi-mart case can require an explicit multi-output builder. The single-family recipe path can append an extra mart to an existing task. Assert the final set of graded models and preserve ordering for dependencies. Do not add unapproved fields to the existing manifest or task schema. The private YAML in each guide names proposed orchestration options.
+Register new training recipes in the [opt-in registry](10-task-recipe-generation.md), preserving the legacy recipe list. For every new recipe, validate the bindings, construct the counterexample rows, build the planned marts and certify their effects. A multi-mart case can require an explicit multi-output builder. The single-family recipe path can append an extra mart to an existing task. Assert the final set of graded models and preserve ordering for dependencies. Do not add unapproved fields to the existing manifest or task schema. The private YAML in each guide names proposed orchestration options.
 
 ### Data isolation and acceptance
 
@@ -147,7 +166,7 @@ For every new recipe, validate the bindings, construct the counterexample rows, 
 
 ### Local verification
 
-In each guide, run **Run this check** from the repository root with Python 3.11+ and uv. The check extracts the inline SQL and expected JSON, executes in memory, and compares ordered columns and unordered rows including duplicates. It does not require a model API or external warehouse. Inspect executable documentation before running it.
+In guides 01–08, run **Run this check** from the repository root with Python 3.11+ and uv. The check extracts the inline SQL and expected JSON, executes in memory, and compares ordered columns and unordered rows including duplicates. It does not require a model API or external warehouse. Inspect executable documentation before running it.
 
 Use these commands to check the existing generator interfaces.
 
