@@ -217,6 +217,7 @@ The current `five-source-ingest-v2` and `selected-source-ingest-v3` formats have
 - [ ] Validate a real pinned object, a tampered object, a duplicate key, a missing required parent and a wrong field type.
 - [ ] Re-run offline. The same input and loader produce the same row order, counts and output hashes.
 - [ ] Test an optional parent, legitimate duplicate and an empty relation where the task permits them.
+- [ ] Declare the [binary reward stages](README.md#binary-stage-rewards) and any prerequisites for the ticket. Loading an additional dataset or generating another population leaves the stage count unchanged.
 - [ ] Exercise all five populations. Require an independent oracle and at least one discriminating test per intended fault.
 - [ ] Confirm a fatal collision refuses registration, an identical retry is safe and a changed digest is rejected.
 - [ ] Test dry-run isolation, a fresh registration, provenance reload, public export and actual hidden replay.

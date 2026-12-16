@@ -151,6 +151,8 @@ task_id: oa_top_works
 objective: repair
 starter: broken
 evaluation: seeded_regression
+scoring:
+  stages: [bug_fix, regression]
 required_marts:
 - top_works
 - annual_totals
@@ -319,9 +321,16 @@ For each required error, execute the incorrect implementation and confirm that t
 
 ### Reward and release criteria
 
-Require the repaired ranking and the unchanged annual report on all hidden populations. A single unchanged regression mart can earn partial credit, so report target repair success separately.
+**Training reward** = `(bug_fix + regression) / 2`. Use the [binary stage rules](README.md#binary-stage-rewards). Each stage must pass every applicable hidden check to earn 1.
 
-The [generated-bundle DuckDB evaluator](https://github.com/wlu03/ELT-Environment/blob/7b499e7b390cab83b896426f1b774e732f1d152c/src/elt_environment/duckdb_grader.py#L480-L582) requires successful raw counts on all hidden populations. If EL fails, T is zero. Otherwise T is the fraction of required marts that match on every hidden population. Its [base reward](https://github.com/wlu03/ELT-Environment/blob/7b499e7b390cab83b896426f1b774e732f1d152c/src/elt_environment/duckdb_grader.py#L317-L324) is `(EL + T) / 2`. Record `repair_pass` separately. With the project configured, a fully successful load and one correct annual report out of two marts can still earn 0.75 while the ranking is broken. Discard infrastructure failures from training.
+| Stage | Earns 1 when |
+| --- | --- |
+| `bug_fix` | Every failing ranking case now passes. Check selected IDs, positions, citation counts, short years and the cutoff after changing input order. |
+| `regression` | All previously passing checks remain green, including `annual_totals` over all works and the public columns of both models. |
+
+**Example.** An unchanged annual report with a broken ranking earns **½**. Fixing the ranking while breaking the annual report also earns **½**. Only two passing stages solve the repair.
+
+Before releasing the task, verify that the starter fails a target test and passes every regression test. This is an admission check. It contributes no reward. For a refactor, replace `bug_fix` with the requested structural change and verify it against the dbt manifest.
 
 ### Acceptance tests to add
 

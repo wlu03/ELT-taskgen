@@ -95,6 +95,8 @@ task_id: off_product_changes
 objective: reconstruct
 starter: provider
 evaluation: history_snapshot
+scoring:
+  stages: [state]
 required_marts:
 - catalog_at_batch
 source: openfoodfacts/product-database
@@ -114,7 +116,7 @@ Work from `src/elt_taskgen/` in this repository. Existing files are linked at th
 
 - Define typed tables, keys, relationships, backend assignments and output models in a validated [`TaskIR`](https://github.com/wlu03/ELT-taskgen/blob/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc/src/elt_taskgen/models.py). Record the source identity and allowlist separately. Use `off_product_changes` only as the example ID. Give distinct accepted instances reproducible IDs.
 - Add the proposed recipe `catalog_at_batch_v1` to [the registry](https://github.com/wlu03/ELT-taskgen/blob/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc/src/elt_taskgen/generation/recipe_registry.py) and an explicit typed eligibility check in [recipe assignment](https://github.com/wlu03/ELT-taskgen/blob/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc/src/elt_taskgen/generation/recipe_assignment.py). Reject incomplete schemas before SQL generation.
-- Implement the operation plan, mutation builder and distinguishing examples alongside [the recipe families](https://github.com/wlu03/ELT-taskgen/blob/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc/src/elt_taskgen/generation/recipe_admission.py). Validate the exact target set. Avoid adding redundant default reports that change the reward denominator.
+- Implement the operation plan, mutation builder and distinguishing examples alongside [the recipe families](https://github.com/wlu03/ELT-taskgen/blob/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc/src/elt_taskgen/generation/recipe_admission.py). Validate the exact target set. Keep supporting reports out of the declared stage list.
 - Rebuild the [reference solution](https://github.com/wlu03/ELT-taskgen/blob/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc/src/elt_taskgen/reference/solution.py), regenerate the public specification and [freeze expected results](https://github.com/wlu03/ELT-taskgen/blob/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc/src/elt_taskgen/reference/gold.py) after finalizing the plans. Export through [the combined exporter](https://github.com/wlu03/ELT-taskgen/blob/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc/src/elt_taskgen/export/eltbench.py) and verify the installed public files.
 
 ### Additional execution requirements
@@ -249,9 +251,25 @@ For each required error, execute the incorrect implementation and confirm that t
 
 ### Reward and release criteria
 
-In the first version compare all batch-by-product rows with a prefix-by-prefix reference. In live replay check persisted state after every batch, retry, and restart.
+**Training reward** = `state`. Use the [binary stage rules](README.md#binary-stage-rewards). Each stage must pass every applicable hidden check to earn 1.
 
-The [generated-bundle DuckDB evaluator](https://github.com/wlu03/ELT-Environment/blob/7b499e7b390cab83b896426f1b774e732f1d152c/src/elt_environment/duckdb_grader.py#L480-L582) requires successful raw counts on all hidden populations. If EL fails, T is zero. Otherwise T is the fraction of required marts that match on every hidden population. Its [base reward](https://github.com/wlu03/ELT-Environment/blob/7b499e7b390cab83b896426f1b774e732f1d152c/src/elt_environment/duckdb_grader.py#L317-L324) is `(EL + T) / 2`. Name this result `history_pass`. Reserve `incremental_pass` for genuine per-batch replay with persistence and retry checks. A full log rebuild is a valid solution to the history version. Discard infrastructure failures from training.
+| Stage | Earns 1 when |
+| --- | --- |
+| `state` | `catalog_at_batch` matches the reference after every delivery, including the winning event, grade and deletion flag. Include late updates, duplicate deliveries and empty batches. |
+
+**Example.** One wrong winning event in a single intermediate batch earns **0**, even if the final catalog is correct. Every batch correct earns **1**.
+
+A full log rebuild is valid for this historical report. Record `history_pass` for this assignment.
+
+**Live CDC variant.** Declare `[state, idempotency, recovery]` in a separate task with a persistent runner. Use `(state + idempotency + recovery) / 3`. Run each stage from a controlled starting state.
+
+| Stage | Earns 1 when |
+| --- | --- |
+| `state` | Persisted product state matches the independent reference after each batch with future events withheld. |
+| `idempotency` | Every repeated delivery preserves the expected state without duplicate effects. |
+| `recovery` | Each interrupted run resumes from a valid checkpoint and converges to the intended state without lost or repeated changes. |
+
+Correct state and safe retries with a failed restart earn **⅔**. Reserve `incremental_pass` for all three live stages passing. A snapshot alone cannot establish retry or recovery behavior.
 
 ### Acceptance tests to add
 

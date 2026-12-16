@@ -100,6 +100,8 @@ task_id: wd_public_attributes
 objective: publish
 starter: provider
 evaluation: policy_output
+scoring:
+  stages: [policy, correctness, lineage]
 required_marts:
 - published_attributes
 - attribute_lineage
@@ -261,9 +263,17 @@ For each required error, execute the incorrect implementation and confirm that t
 
 ### Reward and release criteria
 
-Compare both outputs, including exact column sets and correspondence of published keys to winning claims. Treat disclosure of a forbidden attribute as a separate release failure.
+**Training reward** = `(policy + correctness + lineage) / 3`. Use the [binary stage rules](README.md#binary-stage-rewards). Each stage must pass every applicable hidden check to earn 1.
 
-The [generated-bundle DuckDB evaluator](https://github.com/wlu03/ELT-Environment/blob/7b499e7b390cab83b896426f1b774e732f1d152c/src/elt_environment/duckdb_grader.py#L480-L582) requires successful raw counts on all hidden populations. If EL fails, T is zero. Otherwise T is the fraction of required marts that match on every hidden population. Its [base reward](https://github.com/wlu03/ELT-Environment/blob/7b499e7b390cab83b896426f1b774e732f1d152c/src/elt_environment/duckdb_grader.py#L317-L324) is `(EL + T) / 2`. Report `policy_pass` separately. Require exact output schemas, no blocked or unknown property and a one-to-one lineage match. Any forbidden output makes the task unsuccessful. Discard infrastructure failures from training.
+| Stage | Earns 1 when |
+| --- | --- |
+| `policy` | Both reports exist with exactly the allowed columns and expose no blocked or unknown property. Recheck both reports under changed policies, including an all-blocked input. |
+| `correctness` | `published_attributes` contains every expected key and value exactly once, with no extras. Verify newest non-NULL selection, empty strings and the claim ID tie rule. |
+| `lineage` | `attribute_lineage` maps each expected published key one-to-one to the actual winning claim and agrees with the published value. Reject missing, duplicate, extra or incorrect mappings. |
+
+**Example.** The reports obey policy and the published values match, but one trace points to an older claim with the same value. The stages score 1, 1 and 0 for a reward of **⅔**.
+
+Record each stage independently. A disclosure always fails `policy` and blocks release even if other checks pass. Full success requires all three stages. A lineage-only ticket with a supplied feed uses `[lineage]` and scores 0 or 1. Testing live access permissions requires separate roles and audit evidence.
 
 ### Acceptance tests to add
 

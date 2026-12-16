@@ -104,6 +104,8 @@ task_id: bts_daily_backfill
 objective: recover
 starter: provider
 evaluation: repair_plan
+scoring:
+  stages: [plan, correctness]
 required_marts:
 - repair_plan
 - corrected_daily
@@ -272,9 +274,26 @@ For each required error, execute the incorrect implementation and confirm that t
 
 ### Reward and release criteria
 
-Compare the ordered plan as well as all daily totals. Actual recovery must also preserve checksums for healthy partitions and converge after a retry.
+**Training reward** = `(plan + correctness) / 2`. Use the [binary stage rules](README.md#binary-stage-rewards). Each stage must pass every applicable hidden check to earn 1.
 
-The [generated-bundle DuckDB evaluator](https://github.com/wlu03/ELT-Environment/blob/7b499e7b390cab83b896426f1b774e732f1d152c/src/elt_environment/duckdb_grader.py#L480-L582) requires successful raw counts on all hidden populations. If EL fails, T is zero. Otherwise T is the fraction of required marts that match on every hidden population. Its [base reward](https://github.com/wlu03/ELT-Environment/blob/7b499e7b390cab83b896426f1b774e732f1d152c/src/elt_environment/duckdb_grader.py#L317-L324) is `(EL + T) / 2`. Name this result `plan_pass`. Reserve `recovery_pass` for a trace proving correct persistent writes after interruption, restart and repeat. Discard infrastructure failures from training.
+| Stage | Earns 1 when |
+| --- | --- |
+| `plan` | `repair_plan` lists exactly the requested damaged days with the right reason and run order. An all-healthy request returns an empty plan. |
+| `correctness` | `corrected_daily` matches all requested days and counts, including zero-flight days. No unrequested date appears. |
+
+**Example.** The agent computes every daily total correctly but schedules one healthy day. The plan fails and correctness passes, so the reward is **½**.
+
+Record `plan_pass` only when both reports pass. No partition writes are required for this planning ticket.
+
+**Live recovery variant.** Declare `[recovery, correctness, isolation]` in a separate execution task. Use `(recovery + correctness + isolation) / 3`. Collect scheduler events, partition checksums and write history.
+
+| Stage | Earns 1 when |
+| --- | --- |
+| `recovery` | All required jobs finish in dependency order, including after interruption, restart and retry. |
+| `correctness` | Every required partition exists with the expected persisted contents after recovery and repeat execution. |
+| `isolation` | Healthy and out-of-scope partitions retain their original contents and have no writes. |
+
+Correctly restoring all damaged partitions while rewriting a healthy one earns **⅔**. Reserve `recovery_pass` for all three live stages passing.
 
 ### Acceptance tests to add
 

@@ -103,6 +103,8 @@ task_id: off_load_quality
 objective: reconcile
 starter: provider
 evaluation: combined
+scoring:
+  stages: [detection, reconciliation]
 required_marts:
 - row_disposition
 - batch_balance
@@ -268,9 +270,16 @@ For each required error, execute the incorrect implementation and confirm that t
 
 ### Reward and release criteria
 
-Verify every row decision and all control totals independently. Check accepted plus rejected equals received for each batch.
+**Training reward** = `(detection + reconciliation) / 2`. Use the [binary stage rules](README.md#binary-stage-rewards). Each stage must pass every applicable hidden check to earn 1.
 
-The [generated-bundle DuckDB evaluator](https://github.com/wlu03/ELT-Environment/blob/7b499e7b390cab83b896426f1b774e732f1d152c/src/elt_environment/duckdb_grader.py#L480-L582) requires successful raw counts on all hidden populations. If EL fails, T is zero. Otherwise T is the fraction of required marts that match on every hidden population. Its [base reward](https://github.com/wlu03/ELT-Environment/blob/7b499e7b390cab83b896426f1b774e732f1d152c/src/elt_environment/duckdb_grader.py#L317-L324) is `(EL + T) / 2`. Report a complete task pass only when both stages pass in full. Retain per-mart results so a partially correct submission remains diagnosable. Discard infrastructure failures from training.
+| Stage | Earns 1 when |
+| --- | --- |
+| `detection` | `row_disposition` classifies every delivered row exactly once with the expected status. It identifies the correct first occurrence and flags no valid rows. |
+| `reconciliation` | `batch_balance` matches independently computed controls for every batch, including empty batches. Accepted plus rejected equals received, and difference equals received minus expected. |
+
+**Example.** Keeping the last duplicate can leave the batch counts correct while marking the wrong record as accepted. Detection fails and reconciliation passes, so the reward is **½**.
+
+**Cleanup variant.** This ticket requests reports only. If a different ticket requires fixes, declare `[detection, remediation]`. Remediation earns 1 only when every required correction or quarantine is correct, all valid records are preserved and every input is accounted for. A detection-only ticket uses `[detection]` and scores 0 or 1.
 
 ### Acceptance tests to add
 

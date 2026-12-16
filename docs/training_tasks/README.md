@@ -4,6 +4,8 @@ Build one runnable ELT project per assignment. Give the solver a small developme
 
 Each guide contains an agent-facing brief, exact source descriptions and model YAML, a generator implementation plan, an executable DuckDB fixture, expected rows, deliberately incorrect alternatives, scoring criteria and three extensions. Start with [the complete pipeline](01-end-to-end-elt.md) for a new build or [the ranking repair](03-dbt-debugging-maintenance.md) for a seeded project.
 
+[Binary stage rewards](#binary-stage-rewards) · [Guide index](#choose-a-guide) · [Local verification](#local-verification)
+
 ## Choose a source
 
 Start with the [20 Hugging Face repositories](data-sources.md) for dataset links, pinned revisions and sampling rules. Follow [Add a data loader](adding-a-data-loader.md) to run the [OpenAlex reader](../../examples/huggingface/load_openalex.py) and see how a production adapter would connect to the catalog, populations, registration and grading. The [machine-readable inventory](../../examples/huggingface/sources.json) contains example paths for all 20 datasets.
@@ -22,6 +24,79 @@ The allocation is a proposed first 100 tasks. The repository contains the design
 | [06 · Orchestration and recovery](06-orchestration-recovery.md) | `bts_daily_backfill` | 8 | Plan selective repairs and produce corrected totals |
 | [07 · Performance and storage optimization](07-performance-storage.md) | `osm_link_report` | 7 | Reduce join work while retaining exact results |
 | [08 · Governance, lineage and specialized tasks](08-governance-lineage.md) | `wd_public_attributes` | 5 | Publish approved values and their exact provenance |
+
+## Binary stage rewards
+
+**Training reward = passed stages / declared stages.** Each stage earns 1 when every required check passes on every applicable hidden case. One failed check makes that stage 0. All stages count equally. A task is solved only when all stages pass.
+
+| Declared stages | Possible rewards | Example |
+| --- | --- | --- |
+| 1 | 0, 1 | A single SQL answer passes every comparison or earns 0. |
+| 2 | 0, ½, 1 | Fixing a ranking while breaking the annual report earns ½. |
+| 3 | 0, ⅓, ⅔, 1 | Correct state and safe retries with a failed restart earn ⅔. |
+
+### Choose stages from the ticket
+
+The middle column describes the worked example in each guide. Use the last column when the agent receives a different assignment. Declare the stages **before** running the agent.
+
+| Family | Worked example | Other assignments |
+| --- | --- | --- |
+| [01 · ELT](01-end-to-end-elt.md#reward-and-release-criteria) | Ingestion, transformation | A load-only task has one ingestion stage. |
+| [02 · Analytics](02-analytics-dimensional-modeling.md#reward-and-release-criteria) | Results, modeling constraints | A query-only task has one results stage. |
+| [03 · dbt repair](03-dbt-debugging-maintenance.md#reward-and-release-criteria) | Bug fix, regression preservation | A refactor can require a structural change and preserved outputs. |
+| [04 · Quality](04-data-quality-reconciliation.md#reward-and-release-criteria) | Detection, reconciliation | Use detection and remediation for a cleanup task. Detection alone is binary. |
+| [05 · Incremental loading](05-incremental-cdc-streaming.md#reward-and-release-criteria) | State correctness | Live CDC uses state correctness, idempotency and recovery. |
+| [06 · Orchestration](06-orchestration-recovery.md#reward-and-release-criteria) | Repair plan, corrected totals | Live execution uses recovery, correctness and isolation. |
+| [07 · Optimization](07-performance-storage.md#reward-and-release-criteria) | Correctness, performance | For storage, replace timing with the stated storage target. |
+| [08 · Governance](08-governance-lineage.md#reward-and-release-criteria) | Policy compliance, output correctness, lineage | A lineage-only assignment has one lineage stage. |
+
+### Score an attempt
+
+1. Take the stage names and prerequisites from the private design record. Publish the deliverables and acceptance criteria in the ticket. Keep the test inputs and answers private.
+2. Combine all checks within a stage using logical AND. Count the stage once regardless of the number of models, rows, hidden populations or retries. Preserve the detailed results for debugging.
+3. A failed prerequisite sets the dependent stage to 0 and leaves the denominator unchanged. For example, a fast but incorrect query earns 0/2. A required output missing because of the submission fails its checks.
+4. If a runner fails, reference data is missing or a required measurement is unreliable, mark the attempt invalid and exclude it from training. Never drop a stage to salvage a score.
+5. Record the stage results, reward and full-task success separately. Retain the original EL and T metrics for comparison. Only tasks that declare ingestion award a point for loading data.
+
+The following example computes the reward from verified Boolean results. Run it only for a valid attempt. A checker must have evaluated all required cases before reporting `True`. List prerequisites before their dependents.
+
+```python
+def score(stages, checks, requires=None):
+    requires = requires or {}
+    names = set(stages)
+    if not stages or len(names) != len(stages) or set(checks) != names:
+        raise ValueError("Expected one result per declared stage")
+    if not set(requires) <= names:
+        raise ValueError("Unknown dependent stage")
+    passed = {}
+    for name in stages:
+        parents = requires.get(name, [])
+        if not set(parents) <= passed.keys():
+            raise ValueError("Prerequisites must be declared earlier")
+        if type(checks[name]) is not bool:
+            raise ValueError("A stage must pass or fail")
+        passed[name] = checks[name] and all(passed[p] for p in parents)
+    return {
+        "stages": passed,
+        "reward": sum(passed.values()) / len(stages),
+        "success": all(passed.values()),
+    }
+
+
+assert score(["results"], {"results": True})["reward"] == 1
+assert score(["results"], {"results": False})["reward"] == 0
+assert score(["bug_fix", "regression"],
+             {"bug_fix": False, "regression": True})["reward"] == 1 / 2
+assert score(["correctness", "performance"],
+             {"correctness": False, "performance": True},
+             {"performance": ["correctness"]})["reward"] == 0
+assert score(["state", "idempotency", "recovery"],
+             {"state": True, "idempotency": True, "recovery": False})["reward"] == 2 / 3
+```
+
+### Existing grader compatibility
+
+This section specifies the training design. The [current DuckDB grader](https://github.com/wlu03/ELT-Environment/blob/7b499e7b390cab83b896426f1b774e732f1d152c/src/elt_environment/duckdb_grader.py#L480-L582) still computes the [baseline reward](https://github.com/wlu03/ELT-Environment/blob/7b499e7b390cab83b896426f1b774e732f1d152c/src/elt_environment/duckdb_grader.py#L317-L324) as `(EL + T) / 2`, where T is the fraction of models passing every hidden population after a successful load. A successful load with one of two reports correct earns 0.75 there. The new ELT training rule gives ingestion 1 and transformation 0, for **0.5**. Keep these scores in separate fields. The private `scoring` blocks in the guides are design examples only. The CLI and runtime have not changed.
 
 ## Implementation order
 
@@ -67,8 +142,8 @@ For every new recipe, validate the bindings, construct the counterexample rows, 
 - Keep the examples in this documentation out of training and evaluation. Source a disjoint held-out population after pinning terms, revisions and component provenance. Group related templates, mirrors and solution-equivalent variants before splitting.
 - Let the solver exercise a development fixture. Reserve primary, resampled, counterfactual and stress fixtures for fresh private replay. One task with five populations still counts once.
 - Require a working trusted solution. Check that every intended wrong implementation fails a relevant case and that unrelated valid alternatives remain eligible. Separate infrastructure failures from candidate failures.
-- The generated-bundle evaluator gates transformation credit on EL success. Each mart must match on all four hidden populations to count. The reward is `(EL + T) / 2`. Record the objective-specific pass separately. A metric cannot establish performance or recovery without observing the relevant execution.
-- Log the instance ID, source revision and digest, family and split, declared objective, starter digest, reference digest, grader version, valid-label status, EL, T and objective metrics. Keep grader data outside solver messages and training inputs.
+- Use the [binary stage rules](#binary-stage-rewards) for training. Verify the expected score for a trusted solution and at least one known failure per stage. A performance or recovery claim needs evidence from a live run.
+- Log the instance ID, source revision and digest, family and split, declared objective, starter digest, reference digest, grader version, valid-label status, declared stages, per-stage results, training reward, full-task success and baseline EL and T metrics. Keep grader data outside solver messages and training inputs.
 
 ### Local verification
 

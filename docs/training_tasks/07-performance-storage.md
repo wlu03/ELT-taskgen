@@ -157,6 +157,10 @@ task_id: osm_link_report
 objective: optimize
 starter: slow
 evaluation: timed_regression
+scoring:
+  stages: [correctness, performance]
+  requires:
+    performance: [correctness]
 required_marts:
 - place_links
 source: wikimedia/linked-openstreetmap-wikidata-wikipedia-wikivoyage
@@ -176,7 +180,7 @@ Work from `src/elt_taskgen/` in this repository. Existing files are linked at th
 
 - Define typed tables, keys, relationships, backend assignments and output models in a validated [`TaskIR`](https://github.com/wlu03/ELT-taskgen/blob/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc/src/elt_taskgen/models.py). Record the source identity and allowlist separately. Use `osm_link_report` only as the example ID. Give distinct accepted instances reproducible IDs.
 - Add the proposed recipe `linked_place_counts_v1` to [the registry](https://github.com/wlu03/ELT-taskgen/blob/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc/src/elt_taskgen/generation/recipe_registry.py) and an explicit typed eligibility check in [recipe assignment](https://github.com/wlu03/ELT-taskgen/blob/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc/src/elt_taskgen/generation/recipe_assignment.py). Reject incomplete schemas before SQL generation.
-- Implement the operation plan, mutation builder and distinguishing examples alongside [the recipe families](https://github.com/wlu03/ELT-taskgen/blob/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc/src/elt_taskgen/generation/recipe_admission.py). Validate the exact target set. Avoid adding redundant default reports that change the reward denominator.
+- Implement the operation plan, mutation builder and distinguishing examples alongside [the recipe families](https://github.com/wlu03/ELT-taskgen/blob/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc/src/elt_taskgen/generation/recipe_admission.py). Validate the exact target set. Keep supporting reports out of the declared stage list.
 - Rebuild the [reference solution](https://github.com/wlu03/ELT-taskgen/blob/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc/src/elt_taskgen/reference/solution.py), regenerate the public specification and [freeze expected results](https://github.com/wlu03/ELT-taskgen/blob/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc/src/elt_taskgen/reference/gold.py) after finalizing the plans. Export through [the combined exporter](https://github.com/wlu03/ELT-taskgen/blob/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc/src/elt_taskgen/export/eltbench.py) and verify the installed public files.
 - Add explicit starter support to the exporter and [workspace installer](https://github.com/wlu03/ELT-taskgen/blob/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc/src/elt_taskgen/training/workspace.py). Preserve the provider-only initial Terraform file. Hash the approved dbt starter, bind it to the release, copy it into the editable tree on initial installation and replay only the submitted project on hidden attempts. Update [the prompt](https://github.com/wlu03/ELT-Environment/blob/7b499e7b390cab83b896426f1b774e732f1d152c/agents/SWE-agent/config/elt_fc.yaml) and test [artifact collection](https://github.com/wlu03/ELT-Environment/blob/7b499e7b390cab83b896426f1b774e732f1d152c/src/elt_environment/runner.py) in ELT-Environment.
 
@@ -302,9 +306,16 @@ For each required error, execute the incorrect implementation and confirm that t
 
 ### Reward and release criteria
 
-Require exact mart correctness before any speed credit. Compare baseline and candidate on the same inputs, engine, CPU, memory and thread limits. Time the complete dbt transformation including staging models. Randomize paired order, warm up and repeat. Skip unstable measurements.
+**Training reward** = `(correctness + performance) / 2`. Use the [binary stage rules](README.md#binary-stage-rewards). Each stage must pass every applicable hidden check to earn 1.
 
-The [generated-bundle DuckDB evaluator](https://github.com/wlu03/ELT-Environment/blob/7b499e7b390cab83b896426f1b774e732f1d152c/src/elt_environment/duckdb_grader.py#L480-L582) requires successful raw counts on all hidden populations. If EL fails, T is zero. Otherwise T is the fraction of required marts that match on every hidden population. Its [base reward](https://github.com/wlu03/ELT-Environment/blob/7b499e7b390cab83b896426f1b774e732f1d152c/src/elt_environment/duckdb_grader.py#L317-L324) is `(EL + T) / 2`. Report the two performance ratios and `optimization_pass` separately. Hold the timed task out of scored training if no stable paired measurements are available. The original model can score 1 on semantic results. Discard infrastructure failures from training.
+| Stage | Earns 1 when |
+| --- | --- |
+| `correctness` | `place_links` has the required schema, all expected place IDs and both correct distinct counts on every hidden input, including both timed workloads. |
+| `performance` | Correctness passes and median candidate time divided by median baseline time is at most 0.80 on **each** of the balanced and skewed workloads. |
+
+**Example.** A correct query with time ratios 0.74 and 0.81 earns **½**. Ratios 0.74 and 0.80 earn **1**. A faster query missing one place earns **0**.
+
+An unchanged, correct baseline earns ½ when it misses the speed target. Keep both ratios as diagnostics. Use one warm-up and seven randomized paired runs under identical engine, CPU, memory and thread settings. Include staging models and exclude Airbyte. If the timing harness is unstable, invalidate the attempt and rerun it. Reserve `optimization_pass` for both stages passing.
 
 ### Acceptance tests to add
 

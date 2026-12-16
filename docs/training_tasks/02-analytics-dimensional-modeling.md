@@ -99,6 +99,8 @@ task_id: mb_label_activity
 objective: build
 starter: provider
 evaluation: combined
+scoring:
+  stages: [results, modeling]
 required_marts:
 - label_activity
 source: PGSCOM/musicbrainz-dump-2026-10-17
@@ -118,7 +120,7 @@ Work from `src/elt_taskgen/` in this repository. Existing files are linked at th
 
 - Define typed tables, keys, relationships, backend assignments and output models in a validated [`TaskIR`](https://github.com/wlu03/ELT-taskgen/blob/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc/src/elt_taskgen/models.py). Record the source identity and allowlist separately. Use `mb_label_activity` only as the example ID. Give distinct accepted instances reproducible IDs.
 - Add the proposed recipe `label_activity_v1` to [the registry](https://github.com/wlu03/ELT-taskgen/blob/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc/src/elt_taskgen/generation/recipe_registry.py) and an explicit typed eligibility check in [recipe assignment](https://github.com/wlu03/ELT-taskgen/blob/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc/src/elt_taskgen/generation/recipe_assignment.py). Reject incomplete schemas before SQL generation.
-- Implement the operation plan, mutation builder and distinguishing examples alongside [the recipe families](https://github.com/wlu03/ELT-taskgen/blob/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc/src/elt_taskgen/generation/recipe_admission.py). Validate the exact target set. Avoid adding redundant default reports that change the reward denominator.
+- Implement the operation plan, mutation builder and distinguishing examples alongside [the recipe families](https://github.com/wlu03/ELT-taskgen/blob/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc/src/elt_taskgen/generation/recipe_admission.py). Validate the exact target set. Keep supporting reports out of the declared stage list.
 - Rebuild the [reference solution](https://github.com/wlu03/ELT-taskgen/blob/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc/src/elt_taskgen/reference/solution.py), regenerate the public specification and [freeze expected results](https://github.com/wlu03/ELT-taskgen/blob/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc/src/elt_taskgen/reference/gold.py) after finalizing the plans. Export through [the combined exporter](https://github.com/wlu03/ELT-taskgen/blob/ece00e6473ea33ddde9b7a64e27e7f4ee27999fc/src/elt_taskgen/export/eltbench.py) and verify the installed public files.
 
 ### Additional execution requirements
@@ -249,9 +251,16 @@ For each required error, execute the incorrect implementation and confirm that t
 
 ### Reward and release criteria
 
-Compare the label key set, counts, winner and NULL behavior. Perturb credit multiplicity while leaving business totals unchanged.
+**Training reward** = `(results + modeling) / 2`. Use the [binary stage rules](README.md#binary-stage-rewards). Each stage must pass every applicable hidden check to earn 1.
 
-The [generated-bundle DuckDB evaluator](https://github.com/wlu03/ELT-Environment/blob/7b499e7b390cab83b896426f1b774e732f1d152c/src/elt_environment/duckdb_grader.py#L480-L582) requires successful raw counts on all hidden populations. If EL fails, T is zero. Otherwise T is the fraction of required marts that match on every hidden population. Its [base reward](https://github.com/wlu03/ELT-Environment/blob/7b499e7b390cab83b896426f1b774e732f1d152c/src/elt_environment/duckdb_grader.py#L317-L324) is `(EL + T) / 2`. Report a complete task pass only when both stages pass in full. Retain per-mart results so a partially correct submission remains diagnosable. Discard infrastructure failures from training.
+| Stage | Earns 1 when |
+| --- | --- |
+| `results` | Every label has the expected distinct release count, track count and winning release. Repeated catalog credits leave the result unchanged. Zero-track and uncredited labels have the specified winners or NULLs. |
+| `modeling` | The report includes the declared columns and exactly one row for every directory ID. Check for missing, extra, NULL and duplicate keys, including labels sharing a name. |
+
+**Example.** The model has the correct grain and columns but counts a repeated credit twice. Results fail and modeling passes, so the reward is **½**.
+
+Run the value comparison and the key checks independently. A query-only assignment with no separate modeling requirements uses `[results]`. For a star schema, include every declared key and relationship in `modeling`.
 
 ### Acceptance tests to add
 

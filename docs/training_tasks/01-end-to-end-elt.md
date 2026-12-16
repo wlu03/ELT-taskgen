@@ -113,6 +113,10 @@ task_id: bts_flight_weather
 objective: build
 starter: provider
 evaluation: combined
+scoring:
+  stages: [ingestion, transformation]
+  requires:
+    transformation: [ingestion]
 required_marts:
 - flight_weather
 - airport_day
@@ -283,9 +287,16 @@ For each required error, execute the incorrect implementation and confirm that t
 
 ### Reward and release criteria
 
-Compare both mart keys and every value. Check that matched never exceeds flights and the total flight count reconciles.
+**Training reward** = `(ingestion + transformation) / 2`. Use the [binary stage rules](README.md#binary-stage-rewards). Each stage must pass every applicable hidden check to earn 1.
 
-The [generated-bundle DuckDB evaluator](https://github.com/wlu03/ELT-Environment/blob/7b499e7b390cab83b896426f1b774e732f1d152c/src/elt_environment/duckdb_grader.py#L480-L582) requires successful raw counts on all hidden populations. If EL fails, T is zero. Otherwise T is the fraction of required marts that match on every hidden population. Its [base reward](https://github.com/wlu03/ELT-Environment/blob/7b499e7b390cab83b896426f1b774e732f1d152c/src/elt_environment/duckdb_grader.py#L317-L324) is `(EL + T) / 2`. Report a complete task pass only when both stages pass in full. Retain per-mart results so a partially correct submission remains diagnosable. Discard infrastructure failures from training.
+| Stage | Earns 1 when |
+| --- | --- |
+| `ingestion` | All three streams load successfully with the expected raw row counts on all four hidden populations. |
+| `transformation` | Ingestion passes and both `flight_weather` and `airport_day` match the reference. Each flight appears once, total departures reconcile and matched flights never exceed departures. |
+
+**Example.** All streams load. The flight-level report passes, but the daily report drops an airport with no weather reading. The two stage results are 1 and 0, so the reward is **½**.
+
+If ingestion fails, both stages score 0. A third reporting model would add another transformation check without changing the denominator. For a load-only ticket declare `[ingestion]` and score 0 or 1.
 
 ### Acceptance tests to add
 
