@@ -332,7 +332,7 @@ def start_desktop_relay(name, agent, gateway_port, sf_host, runenv):
         "--mount", f"type=bind,src={script},dst=/relay.py,readonly",
         "--entrypoint", "python", runenv["ELT_EVAL_SWE_IMAGE"],
         "/relay.py", agent, str(gateway_port), sf_host,
-    ], check=True, capture_output=True, timeout=30)
+    ], check=True, capture_output=True, timeout=180)
     address = subprocess.check_output(["docker", "port", name, f"{CONTROL_PORT}/tcp"],
                                       text=True, timeout=20).strip()
     match = re.fullmatch(r"127\.0\.0\.1:(\d+)", address)
@@ -343,7 +343,7 @@ def start_desktop_relay(name, agent, gateway_port, sf_host, runenv):
 
 def connect_egress(container, network):
     subprocess.run(["docker", "network", "connect", "--alias", "elt-egress", network, container],
-                   check=True, capture_output=True, timeout=30)
+                   check=True, capture_output=True, timeout=120)
 
 
 def remove_grading_network(name):

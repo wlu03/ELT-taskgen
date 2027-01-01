@@ -15,6 +15,7 @@ runs/
 /council/tool_raw/
 /council/transcripts/
 secrets/
+/secrets
 constraints.txt
 *_credential.json
 .env
